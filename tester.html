@@ -22,30 +22,201 @@ footer{background:#101b2c;padding:14px;border-radius:0 0 18px 18px;margin-bottom
 output{margin-right:auto;color:#b6cdf6}b{font-variant-numeric:tabular-nums;color:#91ffd6}
 input{accent-color:#408eff;width:18px;height:18px;vertical-align:middle}
 #hint.warn{color:#ffb85c;font-weight:700;padding:0 18px;text-align:center}
+[hidden]{display:none!important}
+#modes{margin-bottom:14px}button[aria-pressed=true]{background:#174ba0;border-color:#639fff}
+#pair{padding:14px;border:1px solid #294979;border-radius:16px;background:#0b1627;margin-bottom:14px}
+#link{flex:1;color:#99deff}#steps p{margin:12px 0}
+textarea{flex:1;min-width:150px;height:52px;border-radius:10px;background:#050d19;border:1px solid #345584;padding:10px;color:white;font-size:16px}
+#in{margin-top:10px}#screen{position:static;height:min(55vh,580px)}
 </style>
 <main>
 <header><a id="back" href="./#live">← Live 2D</a>SHARKCOURT / LAB</header>
 <h1>Pose Tester</h1>
 <p>ตั้งกล้องให้นิ่ง เห็นผู้เล่นตั้งแต่หัวถึงเท้า แล้วลองยกแขนหรือก้าวไปด้านข้าง</p>
-<section>
+<section id="modes" aria-label="เลือกหน้าที่เครื่อง">
+<button data-mode="local" aria-pressed="true">เครื่องเดียว</button>
+<button data-mode="send" aria-pressed="false">iPhone · ส่งภาพ</button>
+<button data-mode="view" aria-pressed="false">iPad · ดูสด</button>
+</section>
+<div id="pair" hidden>
+<section><strong id="link" role="status"></strong><button id="reset">จับคู่ใหม่</button></section>
+<div id="steps">
+<p>ใช้ Wi-Fi เดียวกัน หรือให้ iPad ต่อฮอตสปอตของ iPhone หากเชื่อมไม่ได้ให้ลอง Wi-Fi ที่เครื่องคุยกันได้โดยตรง ส่งรหัสให้เครื่องของคุณเท่านั้น</p>
+<section id="out" hidden><textarea id="code" readonly aria-label="รหัสที่ต้องคัดลอก"></textarea><button id="copy">คัดลอก</button></section>
+<section id="in" hidden><textarea id="paste" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="รหัสจากอีกเครื่อง"></textarea><button id="apply">เชื่อมต่อ</button></section>
+</div>
+</div>
+<section id="controls">
 <select id="lens" aria-label="เลือกกล้อง"><option value="environment">กล้องหลัง</option><option value="user">กล้องหน้า</option></select>
 <select id="limit" aria-label="จำนวนคนสูงสุด"><option value="1">เดี่ยว</option><option value="6">3×3 · 6 คน</option><option value="10">5×5 · 10 คน</option></select>
 <button id="start">เปิดกล้อง</button><button id="clip">เลือกวิดีโอ</button><input id="file" type="file" accept="video/*" hidden>
 <button id="stop" disabled>หยุด</button>
 </section>
-<figure><video playsinline muted></video><canvas></canvas><div id="hint">เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ</div></figure>
+<figure><video playsinline muted></video><canvas id="screen" hidden></canvas><canvas id="overlay"></canvas><div id="hint">เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ</div></figure>
 <footer><output>พร้อมทดสอบ</output><b id="count">0 คน</b><b id="fps">0 FPS</b></footer>
 <section><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
-<p>ประมวลผลในเครื่องเท่านั้น ไม่บันทึกภาพหรือส่งสถิติเข้า Data · เปลี่ยนกล้องหรือจำนวนคนได้หลังหยุด</p>
+<p>โหมดส่งภาพจะส่งภาพจริงและจุดข้อต่อไปยังเครื่องที่จับคู่ แม้ซ่อนภาพบนจอ · ไม่มีเสียง ไม่บันทึกเข้า Data · เปิดหน้านี้ค้างไว้ทั้งสองเครื่อง</p>
 </main>
 <script src="live2d.js?v=5"></script>
 <script>
 'use strict';
-const q=s=>document.querySelector(s),v=q('video'),c=q('canvas'),ctx=c.getContext('2d');
+const q=s=>document.querySelector(s),v=q('video'),c=q('#overlay'),ctx=c.getContext('2d');
 if(location.search==='?mode=5')q('#back').href='./#5/live';
 let token=0,url='',raf=0,running=false;
+let role='local',peer=null,channel=null,timer,stale,latest=null,busy=false,lastSent=-Infinity;
+const shot=document.createElement('canvas'),pen=shot.getContext('2d');
+const screen=q('#screen'),surface=screen.getContext('2d');
+function note(s){q('#link').textContent=s}
+function clearView(msg){
+ clearTimeout(stale);latest=null;
+ surface.clearRect(0,0,screen.width,screen.height);ctx.clearRect(0,0,c.width,c.height);
+ q('#hint').hidden=false;q('#count').textContent='— คน';q('#fps').textContent='— FPS';statusText(msg)
+}
+function disconnect(msg){
+ const old=peer;peer=null;channel=null;clearTimeout(timer);clearTimeout(stale);
+ old?.close();stop();q('#steps').hidden=true;q('#paste').value=q('#code').value='';
+ if(role==='view')clearView('ไม่มีภาพสด');
+ if(role==='send')q('#start').disabled=true;
+ note(msg)
+}
+async function localCode(p){
+ await p.setLocalDescription(role==='send'?await p.createOffer():await p.createAnswer());
+ if(p.iceGatheringState!=='complete')await new Promise(resolve=>{
+  const end=setTimeout(resolve,6000);
+  p.onicegatheringstatechange=()=>{if(p.iceGatheringState==='complete'){clearTimeout(end);resolve()}}
+ });
+ if(p!==peer)return;
+ const {type,sdp}=p.localDescription;
+ if(!sdp.includes('a=candidate:'))return disconnect('ไม่พบเส้นทางเครือข่าย ตรวจสิทธิ์เครือข่ายท้องถิ่นแล้วจับคู่ใหม่');
+ q('#code').value='SC1.'+btoa(JSON.stringify({type,sdp}));
+ q('#out').hidden=false;q('#copy').textContent='คัดลอก';
+ note(role==='send'?'1 · ส่งรหัสนี้ให้ iPad แล้ววางรหัสตอบกลับด้านล่าง':'2 · ส่งรหัสตอบกลับนี้ให้ iPhone แล้วรอเชื่อมต่อ');
+}
+function bind(p,d){
+ if(p!==peer||channel||d.label!=='shark-pose'){d.close();return}
+ channel=d;d.binaryType='arraybuffer';
+ const opened=()=>{
+  if(p!==peer)return;
+  clearTimeout(timer);q('#steps').hidden=true;q('#code').value=q('#paste').value='';
+  note(role==='send'?'จับคู่แล้ว · กดเปิดกล้องเพื่อส่งภาพ':'จับคู่แล้ว · รับภาพจาก iPhone');
+  if(role==='send')q('#start').disabled=false;
+  else clearView('รอ iPhone เปิดกล้อง');
+ };
+ d.onopen=opened;if(d.readyState==='open')opened();
+ d.onclose=()=>{if(p===peer)disconnect('การเชื่อมต่อปิดแล้ว')};
+ if(role==='view')d.onmessage=e=>receive(d,e.data);
+}
+async function mode(next){
+ disconnect('');role=next;
+ const send=role==='send',view=role==='view';
+ document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===role)));
+ q('#pair').hidden=role==='local';q('#controls').hidden=view;q('#clip').hidden=send;
+ q('#start').disabled=send;q('#start').textContent=send?'เปิดกล้องและส่งภาพ':'เปิดกล้อง';
+ v.hidden=view;screen.hidden=!view;
+ q('#hint').classList.remove('warn');q('#hint').textContent=view?'รอภาพจาก iPhone':send?'จับคู่ก่อนเปิดกล้อง':'เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ';
+ statusText('พร้อมทดสอบ');
+ if(role==='local')return;
+ if(view)clearView('รอจับคู่');
+ q('#steps').hidden=false;q('#out').hidden=true;q('#in').hidden=send;
+ q('#paste').placeholder=send?'วางรหัสตอบกลับจาก iPad':'วางรหัสจาก iPhone';
+ q('#apply').textContent=send?'เชื่อมต่อ':'สร้างรหัสตอบกลับ';q('#apply').disabled=false;
+ note(send?'กำลังสร้างรหัส…':'1 · วางรหัสจาก iPhone');
+ let p;
+ try{
+  peer=p=new RTCPeerConnection({iceServers:[]});
+  p.oniceconnectionstatechange=()=>{
+   if(peer===p&&['failed','disconnected','closed'].includes(p.iceConnectionState))disconnect('สัญญาณขาด · ตรวจ Wi-Fi แล้วจับคู่ใหม่')
+  };
+  if(send){bind(p,p.createDataChannel('shark-pose'));await localCode(p);if(peer===p)q('#in').hidden=false}
+  else p.ondatachannel=e=>bind(p,e.channel);
+ }catch{if(!peer||peer===p)disconnect('สร้างการเชื่อมต่อไม่ได้ ลองเปิดด้วย Safari ผ่าน HTTPS')}
+}
+q('#apply').onclick=async()=>{
+ const p=peer;if(!p)return;
+ const raw=q('#paste').value.replace(/\s/g,'');
+ let desc;
+ try{
+  if(!raw.startsWith('SC1.')||raw.length>32000)throw Error();
+  desc=JSON.parse(atob(raw.slice(4)));
+  if(desc.type!==(role==='send'?'answer':'offer')||typeof desc.sdp!=='string'||!desc.sdp.includes('m=application')||/^m=(?!application )/m.test(desc.sdp))throw Error()
+ }catch{return note('รหัสไม่ถูกต้อง · คัดลอกทั้งช่องจากอีกเครื่อง')}
+ q('#apply').disabled=true;note('กำลังเชื่อมต่อ…');
+ try{
+  await p.setRemoteDescription(desc);if(peer!==p)return;
+  q('#in').hidden=true;
+  if(role==='view')await localCode(p);
+  if(peer===p&&channel?.readyState!=='open')timer=setTimeout(()=>{if(peer===p)disconnect('เชื่อมต่อไม่สำเร็จ · ลอง Wi-Fi เดียวกันแล้วจับคู่ใหม่')},role==='send'?25000:120000)
+ }catch{if(peer===p)disconnect('จับคู่ไม่ได้ · สร้างรหัสใหม่ทั้งสองเครื่อง')}
+};
+q('#copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText(q('#code').value);q('#copy').textContent='คัดลอกแล้ว'}
+ catch{q('#code').select();note('แตะค้างที่รหัสแล้วเลือกคัดลอก')}
+};
+q('#reset').onclick=()=>mode(role);
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{if(role!==b.dataset.mode)mode(b.dataset.mode)});
+
+// One bounded packet per sample keeps the JPEG and joints together.
+async function transmit(poses,now){
+ const d=channel,id=token;
+ if(role!=='send'||d?.readyState!=='open'||busy||d.bufferedAmount>48000||now-lastSent<80)return;
+ busy=true;lastSent=now;
+ try{
+  const meta=new TextEncoder().encode(JSON.stringify([parseInt(q('#fps').textContent)||0,
+   poses.map(body=>body.map(p=>[Math.round(p.x*4096),Math.round(p.y*4096),(p.visibility??1)>=.45?1:0]))]));
+  const max=Math.min(60000,peer.sctp?.maxMessageSize||60000);
+  const scale=Math.min(1,896/Math.max(v.videoWidth,v.videoHeight));
+  shot.width=Math.round(v.videoWidth*scale);shot.height=Math.round(v.videoHeight*scale);
+  pen.drawImage(v,0,0,shot.width,shot.height);
+  for(const quality of [.62,.34,.16]){
+   const jpg=await new Promise(resolve=>shot.toBlob(resolve,'image/jpeg',quality));
+   if(id!==token||d!==channel||!running)return;
+   if(!jpg||jpg.size+meta.length+2>max)continue;
+   const bytes=new Uint8Array(2+meta.length+jpg.size);
+   new DataView(bytes.buffer).setUint16(0,meta.length);bytes.set(meta,2);
+   bytes.set(new Uint8Array(await jpg.arrayBuffer()),2+meta.length);
+   if(id===token&&d===channel&&running&&d.readyState==='open'){d.send(bytes.buffer);note('กำลังส่งภาพและจุดข้อต่อไปยัง iPad')}
+   return
+  }
+  note('ภาพใหญ่เกินส่ง · ลองลดรายละเอียดฉากหลัง')
+ }catch{if(d===channel)note('ส่งภาพไม่ได้ · ลองจับคู่ใหม่')}
+ finally{busy=false}
+}
+let sequence=0,shown=0,decoding=false,pending=null;
+async function receive(d,data){
+ if(d!==channel)return;
+ const n=++sequence;
+ if(data==='stop'){shown=n;pending=null;clearView('iPhone หยุดส่งภาพ');return}
+ if(!(data instanceof ArrayBuffer)||data.byteLength>60000)return;
+ if(decoding){pending=[d,data];return}
+ decoding=true;
+ let src;
+ try{
+  const len=new DataView(data).getUint16(0);
+  const [fps,rows]=JSON.parse(new TextDecoder().decode(new Uint8Array(data,2,len)));
+  if(!Number.isFinite(fps)||!Array.isArray(rows)||rows.length>10||rows.some(r=>!Array.isArray(r)||r.length>33))throw Error();
+  const poses=rows.map(row=>row.map(([x,y,visibility])=>({x:x/4096,y:y/4096,visibility})));
+  const img=new Image();src=URL.createObjectURL(new Blob([data.slice(2+len)],{type:'image/jpeg'}));
+  img.src=src;await img.decode();
+  if(d!==channel||n<=shown)return;
+  shown=n;
+  if(screen.width!==img.width||screen.height!==img.height||c.width!==img.width||c.height!==img.height){
+   screen.width=c.width=img.width;screen.height=c.height=img.height
+  }
+  surface.drawImage(img,0,0);latest=poses;draw(poses);
+  q('#hint').hidden=true;q('#count').textContent=poses.length+' คน';q('#fps').textContent=fps+' FPS · AI';
+  statusText('สดจาก iPhone');clearTimeout(stale);
+  stale=setTimeout(()=>clearView('ไม่ได้รับภาพ · ตรวจหน้าจอ iPhone'),3000)
+ }catch{if(d===channel&&n>shown)clearView('อ่านภาพไม่ได้')}
+ finally{
+  if(src)URL.revokeObjectURL(src);decoding=false;
+  if(pending){const next=pending;pending=null;receive(...next)}
+ }
+}
+for(const id of ['#bones','#boxes'])q(id).onchange=()=>{if(role==='view'&&latest)draw(latest)};
+
 function statusText(t){q('output').textContent=t}
 function stop(msg='หยุดแล้ว'){
+ if(role==='send'&&running&&channel?.readyState==='open'){try{channel.send('stop')}catch{}note('หยุดส่งภาพแล้ว · ยังจับคู่อยู่')}
  token++;running=false;cancelAnimationFrame(raf);
  v.onended=null;v.onerror=null;v.pause();
  v.srcObject?.getTracks().forEach(t=>t.stop());v.srcObject=null;
@@ -88,6 +259,7 @@ function draw(poses){
  }
 }
 async function start(file){
+ if(role==='view'||(role==='send'&&(file||channel?.readyState!=='open')))return;
  stop();const id=token;running=true;
  q('#stop').disabled=false;q('#limit').disabled=q('#lens').disabled=true;
  statusText(file?'กำลังเปิดภาพ…':'กำลังขอเปิดกล้อง…');q('#hint').textContent='เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ';q('#hint').classList.remove('warn');
@@ -116,7 +288,7 @@ async function start(file){
     if(c.width!==v.videoWidth||c.height!==v.videoHeight){c.width=v.videoWidth;c.height=v.videoHeight}
     try{
      const poses=model.detectForVideo(v,performance.now()).landmarks||[];
-     draw(poses);q('#count').textContent=poses.length+' คน';
+     draw(poses);transmit(poses,now);q('#count').textContent=poses.length+' คน';
     }catch{stop('ตรวจจับไม่ได้ ลองโหมดเดี่ยวหรือโหลดหน้าใหม่');return}
     frames++;if(now-stamp>=1000){q('#fps').textContent=Math.round(frames*1000/(now-stamp))+' FPS';frames=0;stamp=now}
    }
@@ -133,7 +305,7 @@ q('#start').onclick=()=>start();
 q('#stop').onclick=()=>stop();
 q('#clip').onclick=()=>q('#file').click();
 q('#file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)start(f)};
-q('#image').onchange=e=>v.style.opacity=e.target.checked?1:0;
-window.addEventListener('pagehide',()=>stop());
+q('#image').onchange=e=>screen.style.opacity=v.style.opacity=e.target.checked?1:0;
+window.addEventListener('pagehide',()=>disconnect('จับคู่ใหม่เพื่อเริ่ม'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&running)stop('หยุดเมื่อออกจากหน้า')});
 </script></html>
