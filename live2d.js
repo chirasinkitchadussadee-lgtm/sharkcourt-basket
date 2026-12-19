@@ -109,9 +109,39 @@ window.SharkLive2D=(()=>{
   return pr;
  }
 
+ // Experimental orange ball detection. Reject large floor regions and long thin lines.
+ function findBall(px,w,h,prev){
+  const mask=new Uint8Array(w*h),queue=new Int32Array(w*h);
+  for(let i=0,j=0;i<mask.length;i++,j+=4){
+   const r=px[j],g=px[j+1],b=px[j+2];
+   if(r>85&&r>g*1.32&&g>b*1.24&&g>r*.24&&r-b>58)mask[i]=1;
+  }
+  let best=null,score=0;
+  for(let i=0;i<mask.length;i++){
+   if(!mask[i])continue;
+   let n=1,x0=w,y0=h,x1=0,y1=0,sx=0,sy=0;
+   queue[0]=i;mask[i]=0;
+   for(let j=0;j<n;j++){
+    const a=queue[j],x=a%w,y=Math.floor(a/w);
+    x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);sx+=x;sy+=y;
+    for(const b of [x?a-1:-1,x<w-1?a+1:-1,a-w,a+w])if(mask[b]){mask[b]=0;queue[n++]=b}
+   }
+   const W=x1-x0+1,H=y1-y0+1,fill=n/(W*H),round=Math.min(W,H)/Math.max(W,H);
+   if(n<12||round<.72||fill<.49||fill>.94||Math.max(W,H)>Math.min(w,h)*.16)continue;
+   const u=sx/n/w,v=sy/n/h,r=(W+H)/4/w;
+   const s=round-Math.abs(fill-.78)+Math.min(.15,n/500)+(prev?.r?Math.max(0,.45-3*Math.hypot(u-prev.u,v-prev.v)):0);
+   if(s>score){best={u,v,r};score=s}
+  }
+  return best;
+ }
+ function ring(ctx,ball,w,h){
+  if(!ball)return;
+  ctx.save();ctx.lineWidth=2;ctx.strokeStyle='#ffbe46';ctx.shadowColor='#091124';ctx.shadowBlur=4;
+  ctx.beginPath();ctx.arc(ball.u*w,ball.v*h,Math.max(8,ball.r*w+5),0,Math.PI*2);ctx.stroke();ctx.restore();
+ }
  function create({mode,panel,data}){
   const g=GEO[mode],KEY='sc-live2d-'+mode+'-v1',OPP=['4','5','6','8','10'],clipId='l2d-clip-'+mode.replace('x','');
-  let pref={lineup:[[],[]],trails:true,labels:true,heat:true,heatDemo:false,calib:[]};
+  let pref={ball:true,bones:false,focus:'0',numbered:false,lineup:[[],[]],trails:true,labels:true,heat:true,heatDemo:false,calib:[]};
   try{const s=JSON.parse(localStorage.getItem(KEY)||'{}');pref={...pref,...s};if(!Array.isArray(pref.lineup)||!Array.isArray(pref.lineup[0]))pref.lineup=[Array.isArray(s.lineup)?s.lineup.filter(Number.isInteger):[],[]];
    if(!Array.isArray(pref.calib))pref.calib=[];pref.calib=pref.calib.filter(p=>[p?.u,p?.v,p?.X,p?.Y].every(Number.isFinite));}catch{}
   const keep=()=>{try{const {ws,opp,...o}=pref;localStorage.setItem(KEY,JSON.stringify(o));}catch{}};
@@ -178,11 +208,46 @@ window.SharkLive2D=(()=>{
    if(prev&&f.t>prev.t){const dt=f.t-prev.t;for(const p of f.players){const q=prev.players.find(x=>x.id===p.id);if(!q)continue;const d=Math.hypot(p.x-q.x,p.y-q.y);if(d/dt>11)continue;
     const st=stats[p.id]||(stats[p.id]={id:p.id,team:p.team,n:p.n,dist:0,top:0,sp:[]});st.n=p.n;st.team=p.team;st.dist+=d;st.sp.push(d/dt);if(st.sp.length>HZ)st.sp.shift();const avg=st.sp.reduce((a,b)=>a+b,0)/st.sp.length;if(st.sp.length===HZ&&avg>st.top)st.top=avg;}}
    if(rec.length<MAXREC)rec.push(f);
-   if(heatOn())dt_()?.heat?.({...f,players:f.players.filter(p=>p.x>=0&&p.y>=0&&p.x<g.W&&p.y<g.H)});
+   if(heatOn())dt_()?.heat?.({...f,players:f.players.filter(p=>(src!=='cam'||approved(cam.tracks.find(k=>k.id===p.id)))&&p.x>=0&&p.y>=0&&p.x<g.W&&p.y<g.H)});
   }
-  function reset(){rec=[];stats={};sim=null;cur=null;fileI=0;cam.tracks=[];cam.nextId=0;cam.clock=0;cam.lastV=-1;cam.poses=[];sel=null;lastT=0;}
+  function reset(){cam.ball=null;cam.detAt=0;rec=[];stats={};sim=null;cur=null;fileI=0;cam.tracks=[];cam.nextId=0;cam.clock=0;cam.lastV=-1;cam.poses=[];sel=null;lastT=0;}
 
-  // ---- camera AI: detect, map to the court, track ----
+  function endRemote(){
+   if(!cam.remote)return;
+   cam.remote.remove();cam.remote=null;cam.feed?.remove();cam.feed=null;cam.ready=false;
+   cam.vid.style.display='';cam.ball=null;
+  }
+  function receivePhone(){
+   if(cam.remote){endRemote();playing=false;cam.calib=false;calibUI();attachCam();controls();reset();nodes();return}
+   stopStream();const video=vidEl();video.pause();video.removeAttribute('src');video.load();
+   if(cam.url)URL.revokeObjectURL(cam.url);
+   cam.url='';playing=false;reset();cam.name='iPhone';cam.calib=false;cam.H=cam.Hi=null;cam.pairs=[];
+   const frame=cam.remote=document.createElement('iframe');
+   frame.title='จับคู่ iPhone';frame.src='tester.html?monitor=1';frame.style.cssText='width:100%;height:320px;border:0;border-radius:14px';
+   const feed=cam.feed=document.createElement('canvas');feed.style.cssText='width:100%;display:block;height:auto';
+   const box=root.querySelector('.l2d-vbox');box.before(frame);box.prepend(feed);video.style.display='none';
+   frame.addEventListener('shark-frame',e=>{
+    if(frame!==cam.remote||!root)return;
+    const packet=e.detail;
+    if(!packet){
+     if(cam.ready){playing=false;cam.ready=false;cam.poses=[];cam.ball=null;cur=null;cam.tracks=[];sel=null;renderAssign();nodes();controls();dt_()?.flush?.();note('ภาพหยุด · ตรวจ iPhone แล้วเริ่มวิเคราะห์ใหม่')}
+     feed.getContext('2d').clearRect(0,0,feed.width,feed.height);frame.style.height='320px';return
+    }
+    const {screen,poses,fps}=packet;
+    if(feed.width!==screen.width||feed.height!==screen.height){
+     if(cam.ready){playing=false;cam.H=cam.Hi=null;cam.pairs=[];controls();note('ขนาดภาพเปลี่ยน · ตั้งมุมใหม่')}
+     feed.width=screen.width;feed.height=screen.height;
+    }
+    frame.style.height='100px';feed.getContext('2d').drawImage(screen,0,0);
+    cam.ready=true;cam.fps=fps;box.classList.add('has');
+    const now=performance.now();
+    if(playing&&!document.hidden&&now-cam.detAt>=90){
+     cam.clock+=cam.detAt?clamp((now-cam.detAt)/1000,0,.5):0;cam.detAt=now;
+     processFrame(feed,{landmarks:poses},feed.width,feed.height);
+    }
+   });
+   controls();calibUI();note('เปิด Pose Tester บน iPhone แล้วเลือกส่งภาพ · จับคู่และตั้งมุมสนามบน iPad');
+  }
   function vidEl(){
    if(cam.vid)return cam.vid;
    const v=document.createElement('video');v.muted=true;v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';
@@ -191,7 +256,7 @@ window.SharkLive2D=(()=>{
    cam.vid=v;return v;
   }
   function attachCam(){
-   if(!root||src!=='cam')return;const box=root.querySelector('.l2d-vbox');if(!box)return;
+   if(!root||src!=='cam')return;if(cam.remote&&!cam.remote.isConnected){endRemote();playing=false}const box=root.querySelector('.l2d-vbox');if(!box)return;
    const v=vidEl();if(v.parentNode!==box)box.prepend(v);
    if(!cam.cv){cam.cv=document.createElement('canvas');cam.cv.className='l2d-overlay';}
    if(cam.cv.parentNode!==box)box.append(cam.cv);
@@ -199,7 +264,7 @@ window.SharkLive2D=(()=>{
    if(cam.stream&&v.paused)v.play().catch(()=>{});
    drawOverlay();
   }
-  function stopStream(){if(cam.stream){cam.stream.getTracks().forEach(t=>t.stop());cam.stream=null;if(cam.vid)cam.vid.srcObject=null;}}
+  function stopStream(){endRemote();if(cam.stream){cam.stream.getTracks().forEach(t=>t.stop());cam.stream=null;if(cam.vid)cam.vid.srcObject=null;}}
   function useFile(f){
    cam.blocked='';stopStream();if(cam.url)URL.revokeObjectURL(cam.url);cam.url=URL.createObjectURL(f);cam.name=f.name||'วิดีโอ';
    const v=vidEl();v.srcObject=null;v.src=cam.url;v.playbackRate=speed;v.load();reset();playing=false;
@@ -232,16 +297,17 @@ window.SharkLive2D=(()=>{
     note(cam.H?'เปิดกล้องสดแล้ว · ใช้มุมสนามเดิม · กด ▶ เริ่มวิเคราะห์':'เปิดกล้องสดแล้ว · กด ⌖ ตั้งมุมสนาม ก่อน แล้วกด ▶ เริ่มวิเคราะห์');
    }catch(e){camBlocked(e&&e.name);}
   }
+
   function ensureModel(){
    if(cam.lm||cam.lmState==='loading')return;cam.lmState='loading';camStatus();
    loadModel(mode==='5x5'?12:8).then(lm=>{cam.lm=lm;cam.lmState='ready';camStatus();},e=>{cam.lmState='error';cam.err=String(e?.message||e).slice(0,160);camStatus();note('โหลด AI ไม่ได้ · ลองรีเฟรชหน้า หรือเปิดด้วย Safari/Chrome ตัวล่าสุด');});
   }
-  const vis_=t=>!t.hidden&&lastT-t.seen<.7;
+  const vis_=t=>!t.hidden&&t.fresh&&t.hits>=3;
   function camStatus(){
    const el=root?.querySelector('.l2d-cstat');if(!el)return;
-   const ai={'':'AI ยังไม่โหลด',loading:'กำลังโหลด AI (ครั้งแรกประมาณ 20 MB)…',ready:'AI พร้อม',error:'โหลด AI ไม่ได้'}[cam.lmState];
+   const ai=cam.remote?'รับจาก iPhone':{'':'AI ยังไม่โหลด',loading:'กำลังโหลด AI (ครั้งแรกประมาณ 20 MB)…',ready:'AI พร้อม',error:'โหลด AI ไม่ได้'}[cam.lmState];
    el.innerHTML='<span class="'+(cam.lmState==='ready'?'ok':cam.lmState==='error'?'bad':'')+'">● '+ai+'</span><span class="'+(cam.H?'ok':'')+'">● '+(cam.H?'ตั้งมุมสนามแล้ว ('+cam.pairs.length+' จุด)':'ยังไม่ได้ตั้งมุมสนาม')+'</span>'+
-    (cam.stream||cam.url?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>':'')+
+    (cam.stream||cam.url||cam.ready?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>':'')+
     (cam.lmState==='error'&&cam.err?'<span class="bad" title="'+esc(cam.err)+'">'+esc(cam.err.slice(0,60))+'</span>':'');
   }
   // Average shirt colour inside the torso (shoulders to hips) on a small copy of the frame.
@@ -262,35 +328,84 @@ window.SharkLive2D=(()=>{
    let res;try{res=cam.lm.detectForVideo(v,ts);}catch(e){cam.err=String(e?.message||e);return;}
    if(cam.url){if(cam.lastV>=0)cam.clock+=clamp(vt-cam.lastV,0,.5);}else if(cam.detAt)cam.clock+=clamp((now-cam.detAt)/1000,0,.5);
    cam.lastV=vt;if(cam.detAt&&now>cam.detAt)cam.fps=cam.fps*.8+200/(now-cam.detAt);cam.detAt=now;
-   const sw=192,sh=Math.max(1,Math.round(sw*v.videoHeight/v.videoWidth));
+   processFrame(v,res,v.videoWidth,v.videoHeight);
+  }
+  function processFrame(v,res,width,height){
+   const sw=pref.ball?384:192,sh=Math.max(1,Math.round(sw*height/width));
    if(!cam.sample)cam.sample=document.createElement('canvas');
    const sc=cam.sample;if(sc.width!==sw||sc.height!==sh){sc.width=sw;sc.height=sh;}
    const sx=sc.getContext('2d',{willReadFrequently:true});sx.drawImage(v,0,0,sw,sh);const px=sx.getImageData(0,0,sw,sh).data;
-   const dets=[];
+   const dets=[];cam.ball=pref.ball?findBall(px,sw,sh,cam.ball):null;
    cam.poses=(res?.landmarks||[]).map(l=>{
-    const tm=teamFor(torso(l,px,sw,sh)),A=[l[27],l[28]].filter(p=>p&&(p.visibility??1)>.3);
+    const shirt=torso(l,px,sw,sh),tm=teamFor(shirt),A=[l[27],l[28]].filter(p=>p&&(p.visibility??1)>.3);
     let u,vv;if(A.length){u=A.reduce((s,p)=>s+p.x,0)/A.length;vv=Math.max(...A.map(p=>p.y));}
     else{const hip=[l[23],l[24]],sh2=[l[11],l[12]];u=(hip[0].x+hip[1].x)/2;const hy=(hip[0].y+hip[1].y)/2,sy=(sh2[0].y+sh2[1].y)/2;vv=hy+(hy-sy)*1.7;}
     const pose={l,team:tm,u,v:vv,id:null};
-    if(cam.H){const [X,Y]=apply(cam.H,u,vv);if(X>-1.2&&Y>-1.2&&X<g.W+1.2&&Y<g.H+1.2)dets.push({x:clamp(X,0,g.W),y:clamp(Y,0,g.H),team:tm,pose});}
+    if(cam.H&&A.length){const [X,Y]=apply(cam.H,u,vv);if(X>=0&&Y>=0&&X<g.W&&Y<g.H)dets.push({x:X,y:Y,team:tm,pose,shirt});}
     return pose;});
    lastT=cam.clock;if(!cam.H)return;track(dets,cam.clock);
    const f={t:+cam.clock.toFixed(2),players:cam.tracks.filter(vis_).map(t=>({id:t.id,team:t.team,n:t.n,x:+t.x.toFixed(2),y:+t.y.toFixed(2)})),ball:null};
+   if(cam.ball){const [x,y]=apply(cam.H,cam.ball.u,cam.ball.v);if(x>=0&&y>=0&&x<g.W&&y<g.H)f.ball={x:+x.toFixed(2),y:+y.toFixed(2)}}
    cur=f;account(f);dirty=true;
   }
-  // Nearest-neighbour tracking with re-identification: a player lost behind others comes back to the same track (and number).
+  // Match only mutual bests. Ambiguous observations cannot create replacement IDs.
   function track(dets,t){
-   const live=cam.tracks.filter(k=>t-k.seen<1.2),pairs=[];
-   dets.forEach((d,i)=>live.forEach(k=>{const dd=Math.hypot(d.x-k.x,d.y-k.y),lim=Math.min(3.2,1.3+7*(t-k.seen));if(dd<lim)pairs.push({i,k,c:dd+(d.team!==k.team?1.4:0)});}));
-   pairs.sort((a,b)=>a.c-b.c);const usedD=new Set(),usedK=new Set();
-   const hit=(k,d)=>{k.x+=(d.x-k.x)*.65;k.y+=(d.y-k.y)*.65;k.seen=t;if(!k.lock){k.votes[d.team]=k.votes[d.team]*.97+1;k.votes[1-d.team]*=.97;k.team=k.votes[1]>k.votes[0]?1:0;}d.pose.id=k.id;};
-   for(const p of pairs){if(usedD.has(p.i)||usedK.has(p.k))continue;usedD.add(p.i);usedK.add(p.k);hit(p.k,dets[p.i]);}
-   dets.forEach((d,i)=>{if(usedD.has(i))return;
-    const lost=cam.tracks.filter(k=>!usedK.has(k)&&t-k.seen>=.4&&t-k.seen<12&&(!k.lock||k.team===d.team)).map(k=>({k,dd:Math.hypot(d.x-k.x,d.y-k.y)-(k.n?1:0)})).filter(x=>x.dd<4.5).sort((a,b)=>a.dd-b.dd)[0];
-    if(lost){usedK.add(lost.k);lost.k.x=d.x;lost.k.y=d.y;hit(lost.k,d);return;}
-    const k={id:'T'+(++cam.nextId),team:d.team,n:'',x:d.x,y:d.y,seen:t,votes:[d.team?0:1,d.team?1:0],lock:false,hidden:false};cam.tracks.push(k);usedK.add(k);d.pose.id=k.id;});
-   cam.tracks=cam.tracks.filter(k=>t-k.seen<(k.n?90:20)||k.id===sel);
+   const edges=[],held=new Set();
+   for(const k of cam.tracks){
+    k.fresh=false;
+    const dt=t-k.seen;
+    if(dt>1.3||dt<0)continue;
+    for(const d of dets){
+     const travel=Math.hypot(k.x-d.x,k.y-d.y);
+     if(travel>Math.min(3.7,.55+9*dt))continue;
+     const look=k.shirt&&d.shirt?Math.hypot(...k.shirt.map((v,i)=>v-d.shirt[i])):0;
+     if(look>105||(dt>.55&&(!d.shirt||look>50)))continue;
+     const ahead=Math.min(dt,.55);
+     const cost=Math.hypot(k.x+k.vx*ahead-d.x,k.y+k.vy*ahead-d.y)+look*.011+(d.team!==k.observed ? .35:0);
+     edges.push({d,k,cost});
+    }
+   }
+   edges.sort((a,b)=>a.cost-b.cost);
+   const used=new Set(),taken=new Set();
+   for(const e of edges){
+    const {d,k,cost}=e;
+    if(used.has(k)||taken.has(d))continue;
+    const conflict=edges.some(o=>o!==e&&(o.k===k||o.d===d)&&!used.has(o.k)&&!taken.has(o.d)&&o.cost<cost+.3);
+    if(conflict){held.add(d);continue}
+    if(held.has(d)||edges.some(o=>o.k===k&&held.has(o.d)&&o.cost<=cost))continue;
+    const dt=Math.max(.05,t-k.seen);
+    k.vx=clamp(.45*k.vx+.55*(d.x-k.x)/dt,-8,8);k.vy=clamp(.45*k.vy+.55*(d.y-k.y)/dt,-8,8);
+    k.x=d.x;k.y=d.y;k.seen=t;k.fresh=true;k.hits++;
+    if(!k.lock){
+     k.votes[d.team]++;k.team=k.votes[1]>k.votes[0]?1:0;
+     if(k.hits>=3){k.lock=true;k.observed=k.team}
+    }
+    if(d.shirt)k.shirt=k.shirt?k.shirt.map((v,i)=>v*.9+d.shirt[i]*.1):d.shirt;
+    d.pose.id=k.id;used.add(k);taken.add(d);
+   }
+   // A numbered player lost behind others for up to 12 s gets the same track (and number) back,
+   // but only when exactly one lost player and one new observation fit each other.
+   const spare=dets.filter(d=>!taken.has(d)&&!held.has(d)&&!edges.some(e=>e.d===d&&!used.has(e.k)));
+   const fits=(k,d)=>{const gap=t-k.seen;return k.n&&!k.hidden&&!used.has(k)&&gap>1.3&&gap<12&&k.team===d.team&&
+    Math.hypot(k.x-d.x,k.y-d.y)<Math.min(6,1+1.5*gap)&&(!k.shirt||!d.shirt||Math.hypot(...k.shirt.map((v,i)=>v-d.shirt[i]))<50);};
+   for(const d of spare){
+    const c=cam.tracks.filter(k=>fits(k,d));if(c.length!==1||spare.some(o=>o!==d&&fits(c[0],o)))continue;
+    const k=c[0];k.x=d.x;k.y=d.y;k.vx=k.vy=0;k.seen=t;k.fresh=true;k.hits++;
+    if(d.shirt)k.shirt=k.shirt?k.shirt.map((v,i)=>v*.9+d.shirt[i]*.1):d.shirt;
+    d.pose.id=k.id;used.add(k);taken.add(d);
+   }
+   for(const d of dets){
+    if(taken.has(d)||held.has(d)||edges.some(e=>e.d===d&&!used.has(e.k)))continue;
+    const k={id:'T'+(++cam.nextId),team:d.team,observed:d.team,n:'',x:d.x,y:d.y,seen:t,vx:0,vy:0,shirt:d.shirt,
+     votes:[d.team?0:1,d.team?1:0],hits:1,fresh:true,lock:false,hidden:false};
+    cam.tracks.push(k);d.pose.id=k.id;
+   }
+   cam.tracks=cam.tracks.filter(k=>t-k.seen<(k.n?90:3)||k.id===sel);
   }
+  function approved(k){
+   return !!(k&&k.fresh&&k.lock&&!k.hidden&&(pref.focus==='both'||Number(pref.focus)===k.team)&&(!pref.numbered||who(k.team,k.n)));
+  }
+
   function drawOverlay(){
    const c=cam.cv,v=cam.vid;if(!c||!v||!c.isConnected)return;
    const w=c.clientWidth,h=c.clientHeight,dpr=Math.min(2,devicePixelRatio||1);if(!w||!h)return;
@@ -300,12 +415,13 @@ window.SharkLive2D=(()=>{
     const P=(X,Y)=>{const [u,vv]=apply(cam.Hi,X,Y);return [u*w,vv*h];};
     const edge=(a,b)=>{x.beginPath();for(let i=0;i<=20;i++){const [px,py]=P(a[0]+(b[0]-a[0])*i/20,a[1]+(b[1]-a[1])*i/20);i?x.lineTo(px,py):x.moveTo(px,py);}x.stroke();};
     const C=[[0,0],[g.W,0],[g.W,g.H],[0,g.H]];C.forEach((p,i)=>edge(p,C[(i+1)%4]));if(mode==='5x5')edge([14,0],[14,15]);x.setLineDash([]);}
+   if(pref.ball)ring(x,cam.ball,w,h);
    for(const p of cam.poses){
     const k=p.id&&cam.tracks.find(t=>t.id===p.id),col=k&&k.hidden?'#8892a6':color(k?k.team:p.team),L=p.l;
     x.strokeStyle=col;x.lineWidth=3;x.lineCap='round';x.shadowColor='rgba(0,0,0,.6)';x.shadowBlur=3;
-    for(const [a,b] of BONES){const A=L[a],B=L[b];if(!A||!B||(A.visibility??1)<.25||(B.visibility??1)<.25)continue;x.beginPath();x.moveTo(A.x*w,A.y*h);x.lineTo(B.x*w,B.y*h);x.stroke();}
+    if(pref.bones)    for(const [a,b] of BONES){const A=L[a],B=L[b];if(!A||!B||(A.visibility??1)<.25||(B.visibility??1)<.25)continue;x.beginPath();x.moveTo(A.x*w,A.y*h);x.lineTo(B.x*w,B.y*h);x.stroke();}
     x.shadowBlur=0;x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,4,0,7);x.fill();
-    if(k){const hd=L[0],lab=(k.n?'#'+k.n:k.id)+(k.id===sel?' ◀':'');x.font='700 13px Inter, sans-serif';const tw=x.measureText(lab).width;
+    if(k){const hd=L[0],lab=(k.n?'#'+k.n:k.id)+(k.lock?' •':'')+(k.id===sel?' ◀':'');x.font='700 13px Inter, sans-serif';const tw=x.measureText(lab).width;
      x.fillStyle=col;x.fillRect(hd.x*w-tw/2-5,hd.y*h-30,tw+10,19);x.fillStyle=ink(col);x.fillText(lab,hd.x*w-tw/2,hd.y*h-16);}
    }
    if(cam.calib){cam.pairs.forEach((p,i)=>{x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,8,0,7);x.fill();x.fillStyle='#0b1220';x.font='800 11px Inter, sans-serif';x.textAlign='center';x.fillText(String(i+1),p.u*w,p.v*h+4);x.textAlign='start';});
@@ -340,7 +456,7 @@ window.SharkLive2D=(()=>{
     layer.dataset.ids=want;
     layer.innerHTML=list.map(p=>{const pr=who(p.team,p.n),col=color(p.team);
      return '<g class="l2d-p t'+p.team+(p.id===sel?' sel':'')+'" data-id="'+esc(p.id)+'"><circle class="l2d-halo" r="7.6" fill="'+col+'"/><circle r="6.2" fill="'+col+'"/>'+
-      (pr?.photo?'<image href="'+pr.photo+'" x="-5.6" y="-5.6" width="11.2" height="11.2" preserveAspectRatio="xMidYMid slice" clip-path="url(#'+clipId+')"/><text class="l2d-badge" x="5" y="-4.4">'+esc(p.n)+'</text>':'<text class="l2d-no" fill="'+ink(col)+'">'+esc(p.n||'?')+'</text>')+
+      (pr?.photo?'<image href="'+pr.photo+'" x="-5.6" y="-5.6" width="11.2" height="11.2" preserveAspectRatio="xMidYMid slice" clip-path="url(#'+clipId+')"/><text class="l2d-badge" x="5" y="-4.4">'+esc(p.n)+'</text>':'<text class="l2d-no" fill="'+ink(col)+'">'+esc(p.n||(src==='cam'?p.id:'?'))+'</text>')+
       '<text class="l2d-name" y="13">'+esc(pr?.name||'')+'</text></g>';}).join('');
     trails.innerHTML=list.map(p=>'<polyline data-id="'+esc(p.id)+'" stroke="'+color(p.team)+'"/>').join('');
    }
@@ -352,7 +468,7 @@ window.SharkLive2D=(()=>{
    const b=root.querySelector('.l2d-ball');if(cur?.ball){b.setAttribute('cx',(cur.ball.x*S).toFixed(1));b.setAttribute('cy',(cur.ball.y*S).toFixed(1));}else b.setAttribute('cx',-50);
   }
   function side(){
-   if(!root)return;
+   if(!root)return;const info=root.querySelector('[data-lock]');if(info)info.textContent=summary();
    const t=cur?.t||0,el=root.querySelector('.l2d-time');if(el)el.textContent=Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
    const f=root.querySelector('.l2d-frames');if(f)f.textContent=rec.length.toLocaleString()+' เฟรม';
    const tl=root.querySelector('[data-l2d-seek]');if(tl&&src==='file'&&file){tl.max=String(file.frames.length-1);tl.value=String(fileI);}
@@ -367,7 +483,7 @@ window.SharkLive2D=(()=>{
    if(playing&&!document.hidden){
     if(src==='demo'){if(!sim)sim=newSim();let left=dt*speed;while(left>0){const h=Math.min(left,1/30);cur=stepSim(h);left-=h;}account(cur);}
     else if(src==='file'&&file){const ft=(cur?.t??file.frames[0].t)+dt*speed;while(fileI<file.frames.length-1&&file.frames[fileI+1].t<=ft)fileI++;cur={...file.frames[fileI],t:ft};if(fileI>=file.frames.length-1){playing=false;controls();dt_()?.flush?.();}account(file.frames[fileI]);}
-    else if(src==='cam'&&now-(cam.detAt||0)>=90)detect(now);
+    else if(src==='cam'&&!cam.remote&&now-(cam.detAt||0)>=90)detect(now);
    }
    if(src==='cam')drawOverlay();
    if(playing||dirty){nodes();dirty=false;}
@@ -376,6 +492,101 @@ window.SharkLive2D=(()=>{
   }
 
   // ---- page ----
+  function settings(){
+   const flag=(key,label)=>'<label><input type="checkbox" data-l2d-opt="'+key+'" '+(pref[key]?'checked':'')+'> '+label+'</label>';
+   return `<div style="margin:12px 0;padding:14px;background:#0a1729;border:1px solid #254569;border-radius:16px;color:#eef6ff">
+   <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+   <label>Heatmap <select data-focus style="background:#112948;color:white;border-radius:10px;padding:9px">${['0','1','both'].map((v,i)=>'<option value="'+v+'" '+(pref.focus===v?'selected':'')+'>'+esc(i===2?'ทั้งสองทีม':tname(i))+'</option>').join('')}</select></label>
+   ${flag('numbered','เฉพาะเบอร์ที่ยืนยัน')}${flag('ball','ลูกบาสสีส้ม · ทดลอง')}${flag('bones','โครงกระดูก')}
+   <button class="btn secondary" type="button" data-l2d="askcoach">✦ ผู้ช่วย AI</button></div>
+   <div class="small" style="margin-top:9px;color:#a9c3e6" data-lock></div>
+   <div data-coach hidden style="margin-top:12px">
+    <div role="status" data-reply style="white-space:pre-line;color:#cce5ff;margin:10px 0">ถามเกี่ยวกับ Live หรือตั้งค่าด้วยข้อความ · คำสั่งทำงานในเครื่อง เช่น “เก็บ Heatmap ทีม B” หรือ “ล็อก T2 ทีม A เบอร์ 7”</div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px"><input data-query aria-label="ถามหรือตั้งค่า Live" maxlength="300" placeholder="เช่น ใครวิ่งไกลสุด" style="flex:1;min-width:140px;background:#061021;color:white;border-radius:10px;padding:12px;border:1px solid #33567e;font-size:16px">
+    <button type="button" class="btn primary" data-l2d="sendcoach">ส่ง</button></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${['เก็บ Heatmap ทีม A','เก็บ Heatmap ทีม B','เฉพาะเบอร์ที่ยืนยัน','เปิดลูกบาส','สถานะ','วิธีตั้งมุม'].map(t=>'<button type="button" class="btn secondary" data-prompt="'+t+'">'+t+'</button>').join('')}</div>
+   </div></div>`;
+  }
+  function summary(){
+   const active=cam.tracks.filter(approved).length;
+   return (cam.H?'ตั้งมุมแล้ว':'ต้องตั้งมุมสนาม')+' · '+(pref.heat?'เก็บ '+(pref.focus==='both'?'ทั้งสองทีม':tname(+pref.focus))+' '+active+' คน':'ปิด Heatmap')+' · ล็อกอัตโนมัติหลัง 3 ครั้ง · เว้นช่วงที่ไม่แน่ใจ'+(pref.ball?' · '+(cam.ball?'พบวัตถุสีส้ม':'ยังไม่พบลูก'):'')
+  }
+  // Offline character-trigram nearest-neighbour FAQ for Thai browsers without a language model.
+  function localAnswer(s){
+   const samples=[
+    [['จับคู่ไอโฟนกับไอแพด','ส่งภาพจากโทรศัพท์','ต่อกล้องมือถือ','เชื่อมต่อ iphone','hotspot','จับคู่ไม่ได้'],'บน iPhone เปิด Pose Tester เลือกส่งภาพ บน iPad กด iPhone · รับภาพ แล้วแลกรหัสทั้งสองทาง ใช้เครือข่ายที่อุปกรณ์ติดต่อกันได้'],
+    [['ทำไมผู้เล่นหาย','ล็อกผู้เล่น','คนวิ่งบังกัน','สลับเบอร์','ใส่เบอร์เสื้อ'],'รอจุดยืนยัน 3 ครั้ง แล้วแตะจุดเลือกทีมและเบอร์ เมื่อคนบังกันระบบจะเว้นบางเฟรม ถ้ากลับมาเป็นจุดใหม่ให้เลือกเบอร์เดิมอีกครั้ง'],
+    [['ตั้งมุมสนาม','คาลิเบรต','แผนที่ไม่ตรง','heatmap ไม่ขึ้น','ดูแผนที่ความร้อน','ดูข้อมูลใน data'],'ตั้งมุมสนาม 4 คู่ขึ้นไป กดเริ่มวิเคราะห์ ตรวจสีทีมและตัวเลือกเฉพาะเบอร์ เปิดเก็บ Heatmap แล้วดูใน Data บนเครื่องนี้'],
+    [['ลูกบาสหาย','หาบอลไม่เจอ','จับลูกผิด','บอลอยู่ไหน'],'ระบบมองหาวงกลมสีส้ม ลองเพิ่มแสงและหลีกเลี่ยงฉากสีส้ม ตำแหน่งบนแผนที่คลาดเคลื่อนได้เมื่อบอลลอย']
+   ];
+   const grams=t=>{const str=t.toLowerCase().replace(/\s/g,'');return new Set(Array.from({length:Math.max(0,str.length-2)},(_,i)=>str.slice(i,i+3)))};
+   const words=grams(s);let best=.38,out='';
+   for(const [examples,answer] of samples)for(const ex of examples){
+    const set=grams(ex),hits=[...set].filter(g=>words.has(g)).length,score=hits/Math.sqrt(set.size*words.size);
+    if(hits>=2&&score>best){best=score;out=answer}
+   }
+   return out;
+  }
+  function askCoach(input){
+   const s=input.trim().toLowerCase(),team=s.match(/(?:ทีม|team)\s*([abเอบี]+|1|2)/);
+   const side=team?['a','เอ','1'].includes(team[1])?0:['b','บี','2'].includes(team[1])?1:null:null;
+   const id=s.match(/t\s*(\d+)/),num=s.match(/(?:เบอร์|#|หมายเลข)\s*(\d+)/);
+   if(/ลบ|ล้าง|รีเซ็ต|reset|ไม่ต้อง/.test(s))return 'ไม่มีการเปลี่ยนแปลง · ผู้ช่วยไม่ลบข้อมูล';
+   const faq=localAnswer(s);if(faq&&!/^(เปิด|ปิด|เก็บ|ซ่อน|แสดง)/.test(s))return faq;
+   if(/วิธี|อย่างไร|ยังไง|ทำไง|ทำไม/.test(s)){
+    if(/ล็อก|ล็อค|เบอร์/.test(s))return 'เลือกจุด T บนแผนที่ แล้วแตะทีมและเบอร์จาก Data หากหายไปนาน ให้ยืนยันเบอร์บนจุดใหม่';
+    if(/บอล|บาส/.test(s))return 'เปิดลูกบาสสีส้มใน Live จับจากสีและความกลม ตำแหน่งบนพื้นเป็นค่าประมาณ โดยเฉพาะตอนลอยกลางอากาศ';
+    return 'ตั้งกล้องนิ่ง กดตั้งมุมสนาม แตะภาพกับแผนที่ให้ตรงกันอย่างน้อย 4 คู่ กดเสร็จแล้วเริ่มวิเคราะห์ ตรวจสีทีมใน Data และเลือกทีมที่จะเก็บ Heatmap';
+   }
+   if(/วิ่งไกล|ระยะ|เร็วสุด/.test(s)){
+    const fast=s.includes('เร็วสุด'),key=fast?'top':'dist';
+    const rows=Object.values(stats).filter(r=>(side!==null?r.team===side:pref.focus==='both'||r.team===+pref.focus)&&(!num||r.n===num[1])).sort((a,b)=>b[key]-a[key]);
+    return rows.slice(0,5).map(r=>tname(r.team)+' '+(r.n?'#'+r.n:r.id)+' · '+(fast?(r.top*3.6).toFixed(1)+' กม./ชม.':r.dist.toFixed(1)+' ม.')).join('\n')||'ยังไม่มีระยะวิ่งที่วัดได้';
+   }
+   if(id&&num){
+    const k=cam.tracks.find(k=>k.id==='T'+id[1]&&k.fresh&&!k.hidden);
+    if(!k)return 'ไม่เห็นจุดนี้ในสนามแล้ว';
+    const t=side??k.team,n=num[1];if(!who(t,n))return 'ไม่พบเบอร์นี้ใน Data ของ '+tname(t);
+    if(cam.tracks.some(p=>p!==k&&p.team===t&&p.n===n&&p.fresh))return 'เบอร์นี้มีคนใช้อยู่แล้ว กรุณาตรวจที่แผนที่';
+    cam.tracks.forEach(p=>{if(p!==k&&p.team===t&&p.n===n)p.n=''});
+    k.team=t;k.n=n;k.lock=true;sel=k.id;renderAssign();dirty=true;
+    return 'ล็อก '+k.id+' · '+tname(t)+' #'+n+' ตั้งแต่เฟรมถัดไป';
+   }
+   if(/สถานะ|กี่คน|ทีมไหน|ตอนนี้|ไหม|หรือเปล่า|\?/.test(s))return summary();
+   const on=!/ปิด|ซ่อน|หยุด|เลิก|ไม่เก็บ/.test(s);
+   const changes={};
+   if(/heat|ฮีต|ฮีท|เก็บทีม/.test(s)){
+    if(s.includes('ทีม')&&side===null&&!/สองทีม|ทุกทีม/.test(s))return 'ระบุทีม A หรือทีม B เพื่อเลือกทีมของคุณ';
+    changes.heat=on;if(side!==null)changes.focus=String(side);else if(/สองทีม|ทุกทีม/.test(s))changes.focus='both'
+   }
+   if(/เฉพาะเบอร์|ยืนยันเบอร์|ทุกเบอร์|รวมคนไม่มีเบอร์/.test(s))changes.numbered=on&&!/ทุกเบอร์|รวมคนไม่มีเบอร์/.test(s);
+   if(/ลูกบาส|ลูกบอล|จับบอล/.test(s))changes.ball=on;
+   if(/กระดูก/.test(s))changes.bones=on;
+   if(/เส้นทาง|ทางวิ่ง/.test(s))changes.trails=on;
+   if(/ชื่อผู้เล่น/.test(s))changes.labels=on;
+   if(!Object.keys(changes).length)return faq;
+   if(/เปิด|แสดง|เก็บ/.test(s)&&/ปิด|ซ่อน/.test(s)&&Object.keys(changes).length>1)return 'แยกคำสั่งเปิดและปิดทีละข้อความได้เลย';
+   Object.assign(pref,changes);keep();nodes();
+   root.querySelector('[data-focus]').value=pref.focus;const info=root.querySelector('[data-lock]');if(info)info.textContent=summary();
+   root.querySelectorAll('[data-l2d-opt]').forEach(el=>el.checked=!!pref[el.dataset.l2dOpt]);
+   return 'ตั้งค่าแล้ว · '+summary();
+  }
+  async function chat(prompt){
+   const box=root.querySelector('[data-reply]'),field=root.querySelector('[data-query]');
+   const s=prompt||field.value;if(!s.trim())return;
+   field.value='';const answer=askCoach(s);
+   if(answer){box.textContent=answer;return}
+   box.textContent='รองรับคำสั่ง Live ในเครื่อง เช่น เปิดลูกบาส ปิดเส้นทาง หรือถามระยะวิ่ง · โมเดลตอบอิสระต้องใช้เบราว์เซอร์ที่รองรับ';
+   let ai;
+   try{
+    const api=window.LanguageModel;
+    if(!api||await api.availability()!=='available')return;
+    ai=await api.create();const result=await ai.prompt('ตอบไทยสั้น ๆ เกี่ยวกับบาสและ Live 2D เท่านั้น คุณเปลี่ยนค่าเองไม่ได้ ห้ามอ้างว่าตั้งค่าแล้ว สถานะ '+summary()+' คำถาม '+s);
+    if(box.isConnected)box.textContent='AI ในเครื่อง · '+result;
+   }catch{}finally{ai?.destroy?.()}
+  }
+  panel.addEventListener('keydown',e=>{if(e.target.matches?.('[data-query]')&&e.key==='Enter'&&!e.isComposing){e.preventDefault();chat()}});
+
   const note=t=>{msg=t;const p=panel.querySelector('.l2d-msg');if(p)p.textContent=t;};
   function controls(){const c=panel.querySelector('.l2d-controls');if(c)c.outerHTML=ctl();}
   function ctl(){
@@ -389,7 +600,7 @@ window.SharkLive2D=(()=>{
     '</div>';
   }
   function camBlock(){
-   return '<div class="l2d-cam"><div class="l2d-cbtns"><button type="button" class="btn primary" data-l2d="live">● กล้องสด</button>'+
+   return '<div class="l2d-cam"><div class="l2d-cbtns"><button class="btn secondary" type="button" data-l2d="phone">iPhone · รับภาพ / ยกเลิก</button><button type="button" class="btn primary" data-l2d="live">● กล้องสด</button>'+
     '<label class="btn secondary l2d-file">🎥 ถ่ายวิดีโอ<input type="file" accept="video/*" capture="environment" data-l2d-video></label>'+
     '<label class="btn secondary l2d-file">📁 เลือกวิดีโอ<input type="file" accept="video/*" data-l2d-video></label>'+
     '<button type="button" class="btn ghost" data-l2d="calib">⌖ ตั้งมุมสนาม</button><a class="btn ghost l2d-tester" href="tester.html'+(mode==='5x5'?'?mode=5':'')+'">🧪 Pose Tester</a></div>'+
@@ -410,12 +621,12 @@ window.SharkLive2D=(()=>{
   function html(){
    const on=heatOn();
    return '<section class="panel l2d" data-l2d>'+title('Live 2D','แผนที่ผู้เล่นด้วย AI · '+(mode==='5x5'?'เต็มสนาม 5 ต่อ 5':'ครึ่งสนาม 3 ต่อ 3'),'กล้อง AI จับโครงร่างผู้เล่น แปลงเป็นตำแหน่งบนสนาม · แยกทีม A/B จากสีเสื้อในหน้า Data · แตะจุดบนแผนที่เพื่อใส่เบอร์ · ตำแหน่งสะสมเป็น Heatmap ในหน้า Data')+
-    ctl()+'<div class="l2d-stage'+(src==='cam'?' cam':'')+'">'+(src==='cam'?camBlock():'')+'<div class="l2d-map">'+court(mode,clipId)+'<div class="l2d-assignwrap">'+assignBar()+'</div></div></div>'+
+    (src==='cam'?settings():'')+ctl()+'<div class="l2d-stage'+(src==='cam'?' cam':'')+'">'+(src==='cam'?camBlock():'')+'<div class="l2d-map">'+court(mode,clipId)+'<div class="l2d-assignwrap">'+assignBar()+'</div></div></div>'+
     '<div class="l2d-legend">'+[0,1].map(t=>'<span><i style="background:'+color(t)+'"></i>'+esc(tname(t))+'</span>').join('')+'<a href="'+(mode==='5x5'?'#5/data':'#data')+'" class="small">แก้ชื่อและสีทีมที่ Data ›</a>'+
     '<label><input type="checkbox" data-l2d-opt="trails"'+(pref.trails?' checked':'')+'> เส้นทางวิ่ง</label><label><input type="checkbox" data-l2d-opt="labels"'+(pref.labels?' checked':'')+'> ชื่อผู้เล่น</label>'+
     '<label><input type="checkbox" data-l2d-opt="'+(src==='demo'?'heatDemo':'heat')+'"'+(on?' checked':'')+'> เก็บลง Heatmap ในหน้า Data</label></div>'+
     '<p class="l2d-msg small" role="status">'+esc(msg||(src==='cam'?'เริ่มจาก ● กล้องสด หรือ 🎥 ถ่ายวิดีโอ แล้วกด ⌖ ตั้งมุมสนาม':src==='demo'?'โหมด AI จำลองใช้ทดลองหน้าตา · ไม่เก็บลง Heatmap เว้นแต่ติ๊กไว้':'เปิดไฟล์ตำแหน่งที่ดาวน์โหลดจากหน้านี้เพื่อเล่นซ้ำ'))+'</p></section>'+
-    '<div class="panel-grid l2d-grid"><section class="panel">'+title('Lineup','ผู้เล่นในสนามของโหมดจำลอง · ทีมละ '+g.per+' คน','ตอนใช้กล้อง AI ให้แตะจุดบนแผนที่แล้วเลือกเบอร์ · ระบบจำคนเดิมได้เมื่อกลับมาแยกกันอีกครั้ง')+lineupBlock()+'</section>'+
+    '<div class="panel-grid l2d-grid"><section class="panel">'+title('Lineup','ผู้เล่นในสนามของโหมดจำลอง · ทีมละ '+g.per+' คน','ตอนใช้กล้อง AI ให้แตะจุดบนแผนที่แล้วเลือกเบอร์ · หากหายไปนานให้ยืนยันเบอร์อีกครั้ง · จุดลูกบาสลอยเป็นตำแหน่งประมาณ')+lineupBlock()+'</section>'+
     '<section class="panel l2d-stats">'+title('AI Stats','ระยะวิ่งและความเร็วสูงสุด','คำนวณจากตำแหน่ง 10 ครั้งต่อวินาที')+'<div class="table-wrap"><table><thead><tr><th>ผู้เล่น</th><th>ทีม</th><th>ระยะวิ่ง</th><th>เร็วสุด</th></tr></thead><tbody></tbody></table></div></section></div>'+
     '<details class="panel l2d-how"><summary>วิธีใช้กล้อง AI ให้แม่น · รูปแบบไฟล์</summary><ol>'+
     '<li>ตั้งมือถือหรือ iPad บนขาตั้ง ยิ่งสูงยิ่งดี ให้เห็นสนามทั้งหมดและไม่ขยับกล้องระหว่างเกม</li>'+
@@ -455,9 +666,9 @@ window.SharkLive2D=(()=>{
   function togglePlay(){
    if(src==='file'&&!file){note('เลือกไฟล์ตำแหน่งก่อน');return;}
    if(src==='cam'){
-    if(!cam.stream&&!cam.url){note('เปิดกล้องสด หรือถ่าย/เลือกวิดีโอก่อน');return;}
+    if(!cam.stream&&!cam.url&&!cam.ready){note('เปิดกล้องสด หรือถ่าย/เลือกวิดีโอก่อน');return;}
     if(cam.calib){note('กด "เสร็จ" ที่การตั้งมุมสนามก่อน');return;}
-    if(!cam.lm){ensureModel();note(cam.lmState==='error'?'โหลด AI ไม่ได้ · ลองรีเฟรชหน้า':'รอ AI โหลดเสร็จสักครู่ แล้วกดอีกครั้ง');return;}
+    if(!cam.remote&&!cam.lm){ensureModel();note(cam.lmState==='error'?'โหลด AI ไม่ได้ · ลองรีเฟรชหน้า':'รอ AI โหลดเสร็จสักครู่ แล้วกดอีกครั้ง');return;}
     playing=!playing;if(cam.url){if(playing){cam.vid.playbackRate=speed;cam.vid.play().catch(()=>{});}else cam.vid.pause();}
     if(playing&&!cam.H)note('ยังไม่ได้ตั้งมุมสนาม · AI วาดโครงร่างให้ดูก่อน แต่ยังไม่ส่งตำแหน่งเข้าแผนที่');
     if(!playing)dt_()?.flush?.();cam.detAt=0;controls();return;}
@@ -472,6 +683,7 @@ window.SharkLive2D=(()=>{
     cam.pairs=cam.pairs.filter(p=>!(p.X===X&&p.Y===Y));cam.pairs.push({...cam.pending,X,Y});cam.pending=null;calibUI();drawMarks();drawOverlay();return;}
    if(cam.cv&&ev.target===cam.cv&&cam.calib){const r=cam.cv.getBoundingClientRect();cam.pending={u:clamp((ev.clientX-r.left)/r.width,0,1),v:clamp((ev.clientY-r.top)/r.height,0,1)};calibUI();drawMarks();drawOverlay();return;}
    const b=ev.target.closest('button');if(!b)return;
+   if(b.dataset.prompt){chat(b.dataset.prompt);return}
    if(b.dataset.l2dSrc){if(src===b.dataset.l2dSrc)return;if(cam.url&&cam.vid&&!cam.vid.paused)cam.vid.pause();if(src==='cam')stopStream();src=b.dataset.l2dSrc;playing=false;reset();cam.calib=false;
     if(src==='demo'){sim=newSim();cur=stepSim(0);}if(src==='file'&&file){fileI=0;cur=file.frames[0];}speed=1;msg='';rerender();return;}
    if(b.dataset.l2dPick){const [t,s]=b.dataset.l2dPick.split('-').map(Number);let lu=lineup(t).map(p=>p.slot).filter(x=>x>=0);
@@ -483,18 +695,21 @@ window.SharkLive2D=(()=>{
     else{const n=b.dataset.l2dNum;if(k.n===n)k.n='';else{cam.tracks.forEach(t=>{if(t!==k&&t.team===k.team&&t.n===n)t.n='';});k.n=n;k.lock=true;}}
     if(cur){const p=cur.players.find(x=>x.id===k.id);if(p){p.team=k.team;p.n=k.n;}}renderAssign();dirty=true;nodes();return;}
    const k=b.dataset.l2d;if(!k)return;
+   if(k==='phone'){receivePhone();return}
+   if(k==='askcoach'){const box=root.querySelector('[data-coach]');box.hidden=!box.hidden;if(!box.hidden)box.querySelector('input').focus();return}
+   if(k==='sendcoach'){chat();return}
    if(k==='play')togglePlay();
    else if(k==='reset'){if(cam.url&&cam.vid){cam.vid.pause();cam.vid.currentTime=0;}playing=false;reset();if(src==='demo'){sim=newSim();cur=stepSim(0);}if(src==='file'&&file)cur=file.frames[0];layerReset();nodes();side();controls();renderAssign();note('เริ่มใหม่แล้ว');}
    else if(k==='save'||k==='csv')download(k);
    else if(k==='live')useLive();
-   else if(k==='calib'){if(!cam.stream&&!cam.url){note('เปิดกล้องหรือวิดีโอก่อน แล้วค่อยตั้งมุมสนาม');return;}setCalib(true);note('ตั้งมุมสนาม: แตะจุดบนวิดีโอ แล้วแตะจุดเดียวกันบนแผนที่');}
+   else if(k==='calib'){if(!cam.stream&&!cam.url&&!cam.ready){note('เปิดกล้องหรือวิดีโอก่อน แล้วค่อยตั้งมุมสนาม');return;}setCalib(true);note('ตั้งมุมสนาม: แตะจุดบนวิดีโอ แล้วแตะจุดเดียวกันบนแผนที่');}
    else if(k==='cundo'){if(cam.pending)cam.pending=null;else cam.pairs.pop();calibUI();drawMarks();drawOverlay();}
    else if(k==='cdone')setCalib(false);
    else if(k==='hide'){const t=cam.tracks.find(x=>x.id===sel);if(t){t.hidden=!t.hidden;dirty=true;}renderAssign();}
    else if(k==='unsel'){sel=null;renderAssign();dirty=true;nodes();}
   });
   panel.addEventListener('change',ev=>{
-   const t=ev.target;if(!t.closest?.('.l2d'))return;
+   const t=ev.target;if(!t.closest?.('.l2d'))return;if(t.matches('[data-focus]')){pref.focus=t.value;keep();side();return}
    if(t.matches('[data-l2d-speed]')){speed=+t.value||1;if(src==='cam'&&cam.url&&cam.vid)cam.vid.playbackRate=speed;return;}
    if(t.matches('[data-l2d-opt]')){pref[t.dataset.l2dOpt]=t.checked;keep();nodes();return;}
    if(t.matches('[data-l2d-video]')){const f=t.files?.[0];t.value='';if(f)useFile(f);return;}
@@ -523,5 +738,5 @@ window.SharkLive2D=(()=>{
   panel.addEventListener('pointercancel',()=>{drag=null;});
   return {html};
  }
- return {create,heatSVG,heatCanvas,loadModel,BONES};
+ return {create,heatSVG,heatCanvas,loadModel,BONES,findBall,ring};
 })();

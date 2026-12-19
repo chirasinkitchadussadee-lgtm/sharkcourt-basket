@@ -21,13 +21,14 @@ video{height:min(55vh,580px)}canvas{position:absolute;inset:0;pointer-events:non
 footer{background:#101b2c;padding:14px;border-radius:0 0 18px 18px;margin-bottom:14px}
 output{margin-right:auto;color:#b6cdf6}b{font-variant-numeric:tabular-nums;color:#91ffd6}
 input{accent-color:#408eff;width:18px;height:18px;vertical-align:middle}
-#hint.warn{color:#ffb85c;font-weight:700;padding:0 18px;text-align:center}
 [hidden]{display:none!important}
 #modes{margin-bottom:14px}button[aria-pressed=true]{background:#174ba0;border-color:#639fff}
 #pair{padding:14px;border:1px solid #294979;border-radius:16px;background:#0b1627;margin-bottom:14px}
 #link{flex:1;color:#99deff}#steps p{margin:12px 0}
 textarea{flex:1;min-width:150px;height:52px;border-radius:10px;background:#050d19;border:1px solid #345584;padding:10px;color:white;font-size:16px}
 #in{margin-top:10px}#screen{position:static;height:min(55vh,580px)}
+.monitor main{padding:4px}.monitor main>:not(#pair){display:none!important}.monitor #pair{margin:0}.monitor #pair p{font-size:13px}
+#hint.warn{color:#ffb85c;font-weight:700;padding:0 18px;text-align:center}
 </style>
 <main>
 <header><a id="back" href="./#live">← Live 2D</a>SHARKCOURT / LAB</header>
@@ -54,20 +55,24 @@ textarea{flex:1;min-width:150px;height:52px;border-radius:10px;background:#050d1
 </section>
 <figure><video playsinline muted></video><canvas id="screen" hidden></canvas><canvas id="overlay"></canvas><div id="hint">เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ</div></figure>
 <footer><output>พร้อมทดสอบ</output><b id="count">0 คน</b><b id="fps">0 FPS</b></footer>
-<section><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
+<section><label><input id="basket" type="checkbox" checked> ลูกบาสสีส้ม · ทดลอง</label><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
 <p>โหมดส่งภาพจะส่งภาพจริงและจุดข้อต่อไปยังเครื่องที่จับคู่ แม้ซ่อนภาพบนจอ · ไม่มีเสียง ไม่บันทึกเข้า Data · เปิดหน้านี้ค้างไว้ทั้งสองเครื่อง</p>
 </main>
-<script src="live2d.js?v=5"></script>
+<script src="live2d.js?v=6"></script>
 <script>
 'use strict';
 const q=s=>document.querySelector(s),v=q('video'),c=q('#overlay'),ctx=c.getContext('2d');
 if(location.search==='?mode=5')q('#back').href='./#5/live';
+const monitor=location.search==='?monitor=1'&&window.frameElement;
+function relay(detail){if(monitor)monitor.dispatchEvent(new CustomEvent('shark-frame',{detail}))}
+const sample=document.createElement('canvas');
+let ball=null;
 let token=0,url='',raf=0,running=false;
 let role='local',peer=null,channel=null,timer,stale,latest=null,busy=false,lastSent=-Infinity;
 const shot=document.createElement('canvas'),pen=shot.getContext('2d');
 const screen=q('#screen'),surface=screen.getContext('2d');
 function note(s){q('#link').textContent=s}
-function clearView(msg){
+function clearView(msg){relay(null);ball=null;
  clearTimeout(stale);latest=null;
  surface.clearRect(0,0,screen.width,screen.height);ctx.clearRect(0,0,c.width,c.height);
  q('#hint').hidden=false;q('#count').textContent='— คน';q('#fps').textContent='— FPS';statusText(msg)
@@ -202,7 +207,7 @@ async function receive(d,data){
   if(screen.width!==img.width||screen.height!==img.height||c.width!==img.width||c.height!==img.height){
    screen.width=c.width=img.width;screen.height=c.height=img.height
   }
-  surface.drawImage(img,0,0);latest=poses;draw(poses);
+  surface.drawImage(img,0,0);latest=poses;relay({screen,poses,fps});if(!monitor)draw(poses);
   q('#hint').hidden=true;q('#count').textContent=poses.length+' คน';q('#fps').textContent=fps+' FPS · AI';
   statusText('สดจาก iPhone');clearTimeout(stale);
   stale=setTimeout(()=>clearView('ไม่ได้รับภาพ · ตรวจหน้าจอ iPhone'),3000)
@@ -236,6 +241,14 @@ function finish(){
 function draw(poses){
  const w=c.width,h=c.height;
  ctx.clearRect(0,0,w,h);
+ if(q('#basket').checked){
+  const sw=384,sh=Math.max(1,Math.round(sw*h/w));
+  if(sample.width!==sw||sample.height!==sh){sample.width=sw;sample.height=sh}
+  const sx=sample.getContext('2d',{willReadFrequently:true});
+  sx.drawImage(role==='view'?screen:v,0,0,sw,sh);
+  ball=SharkLive2D.findBall(sx.getImageData(0,0,sw,sh).data,sw,sh,ball);
+  SharkLive2D.ring(ctx,ball,w,h);
+ }
  const ok=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&(p.visibility??1)>=.45;
  const width=Math.max(2,Math.min(w,h)/260);
  for(const pose of poses){
@@ -308,4 +321,6 @@ q('#file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)start(f
 q('#image').onchange=e=>screen.style.opacity=v.style.opacity=e.target.checked?1:0;
 window.addEventListener('pagehide',()=>disconnect('จับคู่ใหม่เพื่อเริ่ม'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&running)stop('หยุดเมื่อออกจากหน้า')});
+if(monitor){document.documentElement.classList.add('monitor');mode('view')}
+else if(location.search==='?mode=5')q('#limit').value='10';
 </script></html>
