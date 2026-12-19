@@ -455,6 +455,7 @@ function histAction(b){
   const e=archive.find(a=>a.gid===gid);if(!e)return;
   if(match.events.length)archiveCurrent();
   match=Match.from(JSON.stringify(e.match));match.since=null;
+  for(const side of [0,1])mine3?.syncBox(side);
   selectedPlayer.fill(null);pos=null;playType='';minutePick=0;team=0;zone='all';range='all';filter='all';interval=-1;
   histMsg='เปิดเกม '+rawTeam(0)+' พบ '+rawTeam(1)+' แล้ว · ดูสถิติได้ทุกหน้า หรือจดต่อในหน้า Live Stats';
   toast='';save();renderAll();
@@ -477,7 +478,13 @@ function cleanLeague(x){
 function loadLeague(){try{league=cleanLeague(JSON.parse(localStorage.getItem(TEAMS_KEY)||'{}'));}catch{league={groups:[],teams:[]};}}
 function storeLeague(){try{localStorage.setItem(TEAMS_KEY,JSON.stringify(league));return true;}catch{return false;}}
 loadLeague();
-const mine3=window.SharkMyTeam?.create({key:'shark-court-3x3-myteam-v1',slots:4,mode:'3x3',panel,repaint:()=>paint()});
+const mine3=window.SharkMyTeam?.create({key:'shark-court-3x3-myteam-v1',slots:4,mode:'3x3',panel,hasNames:false,defaultColor:['#278bff','#ff792e'],
+ box:t=>({name:match.teams[t],color:match.colors[t],players:match.numbers[t].map((n,i)=>({n,name:''}))}),
+ stats:t=>match.numbers[t].map((_,i)=>{
+  const r=playerNumbers(match.events.filter(e=>e.team===t&&e.player===i));
+  const shots=x=>x.made+'/'+x.n;
+  return [['PTS',r.points],['1P',shots(r.one)],['2P',shots(r.two)],['FT',shots(r.ft)],['FG',shots(r.fg)+' · '+fmt(r.fg.pct)]];
+ }),repaint:()=>paint()});
 const live3=window.SharkLive2D?.create({mode:'3x3',panel,data:()=>mine3?.data()});
 const findTeam=name=>{const k=String(name).trim().toLowerCase();return k?league.teams.find(t=>t.name.trim().toLowerCase()===k):null;};
 function nextGroupName(){for(let i=0;i<26;i++){const n='Group '+String.fromCharCode(65+i);if(!league.groups.some(g=>g.name===n))return n;}return 'Group '+(league.groups.length+1);}
@@ -540,7 +547,7 @@ panel.addEventListener('change',ev=>{
   if(v&&(!dup||dup===m)){m.name=v;leagueMsg='';}else leagueMsg=v?'มีทีมชื่อ "'+v+'" อยู่แล้ว':'ชื่อทีมว่างไม่ได้';storeLeague();paint();return;}
  if(t.matches?.('[data-tgroup]')){const m=league.teams.find(x=>x.id===t.dataset.tgroup);if(m){m.group=t.value;storeLeague();leagueMsg='ย้าย '+m.name+' แล้ว';paint();}return;}
  if(t.matches?.('[data-tcolor]')){storeLeague();return;}
- if(t.matches?.('[data-name]')&&!inDemo()){const reg=findTeam(t.value);if(reg){const i=+t.dataset.name;match.teams[i]=reg.name;match.colors[i]=reg.color;save();renderAll();}}
+ if(t.matches?.('[data-name]')&&!inDemo()){const reg=findTeam(t.value);if(reg){const i=+t.dataset.name;match.teams[i]=reg.name;match.colors[i]=reg.color;save();mine3?.syncBox(i,'team');mine3?.syncBox(i,'color');renderAll();}}
 });
 panel.addEventListener('input',ev=>{const t=ev.target;if(t.matches?.('[data-tcolor]')){const m=league.teams.find(x=>x.id===t.dataset.tcolor);if(m&&hexOK(t.value)){m.color=t.value;t.parentElement.style.setProperty('--kit',t.value);}}});
 panel.addEventListener('keydown',ev=>{const t=ev.target;if(ev.key==='Enter'&&t.matches?.('[data-newteam]')){ev.preventDefault();addTeam(t.dataset.newteam);}else if(ev.key==='Enter'&&t.matches?.('[data-gname],[data-tname]'))t.blur();});
@@ -631,6 +638,7 @@ const rawTeam=(i)=>match.teams[i].trim()||('ทีม '+['A','B'][i]);
 const keyName=k=>zones.find(([id])=>id===k)?.[1]||'—';
 const playName=k=>plays.find(([id])=>id===k)?.[1]||'—';
 const inDemo=()=>document.body.dataset.matchMode==='demo';
+for(const t of [0,1])mine3?.syncBox(t);
 const statusText={ready:'พร้อมเริ่ม',live:'กำลังแข่ง',paused:'พักเวลา',tie:'เสมอหลังครบ 10 นาที',overtime:'ต่อเวลา',pausedOT:'พักช่วงต่อเวลา',final:'จบเกม'};
 function save(){
  if(typeof archive!=='undefined'&&isArchived())archiveCurrent();
@@ -883,7 +891,7 @@ panel.addEventListener('keydown',ev=>{
 panel.addEventListener('input',ev=>{
  if(!inDemo()&&ev.target.matches('[data-color]')){
   const t=+ev.target.dataset.color;
-  match.colors[t]=ev.target.value;save();
+  match.colors[t]=ev.target.value;save();mine3?.syncBox(t,'color');
   document.querySelectorAll('[data-kit="'+t+'"]').forEach(icon=>icon.style.color=kitColor(t));
   q('#roster-save').textContent=storageOK?(match.colors[0]===match.colors[1]?'ทั้งสองทีมใช้สีเดียวกัน':'บันทึกสีเสื้อแล้ว'):'บันทึกไม่ได้ โปรดอย่ารีเฟรช';
   return;
@@ -895,14 +903,14 @@ panel.addEventListener('input',ev=>{
   const conflict=value&&match.numbers[t].some((n,i)=>i!==p&&n===value);
   ev.target.setAttribute('aria-invalid',String(!!conflict));
   if(conflict){q('#roster-save').textContent='เบอร์ซ้ำในทีม • ยังไม่บันทึก';return;}
-  match.numbers[t][p]=value;save();
+  match.numbers[t][p]=value;save();mine3?.syncBox(t,'n',p);
   for(const label of panel.querySelectorAll('[data-tag="'+t+'-'+p+'"]'))label.textContent=playerLabel(t,p);
   q('#roster-save').textContent=storageOK?'บันทึกเบอร์แล้ว':'บันทึกไม่ได้ โปรดอย่ารีเฟรช';
   return;
  }
  const t=ev.target;
  if(t.matches('[data-name]')){
-  match.teams[+t.dataset.name]=t.value;save();liveMetrics();head();
+  match.teams[+t.dataset.name]=t.value;save();mine3?.syncBox(+t.dataset.name,'team');liveMetrics();head();
   panel.querySelectorAll('[data-team]').forEach(b=>{b.innerHTML=b.classList.contains('team-big')?bigTeam(+b.dataset.team):shirt(+b.dataset.team)+teams[+b.dataset.team];});
   const log=panel.querySelector('.event-log');if(log)log.innerHTML=recent();
  }

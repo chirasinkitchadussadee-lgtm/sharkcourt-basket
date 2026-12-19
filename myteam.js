@@ -48,18 +48,79 @@ window.SharkMyTeam=(()=>{
   const ready=m=>m.photo&&m.h&&m.build&&m.pos;
   const heatSVG=(arr,o)=>window.SharkLive2D?.heatSVG?.(mode,arr,{cols,rows,...o})||'';
 
+  // Match edits update only shared fields. Each box slot maps to one Data slot.
+  // Resolve reordered rosters by jersey first, keeping all photos and movement grids in place.
+  let links=[null,null],syncWarning='';
+  function mapping(t,roster){
+   const people=mine.teams[t].players,used=new Set(),map=Array(slots).fill(-1);
+   function take(i,j){if(j>=0&&!used.has(j)){map[i]=j;used.add(j)}}
+   roster.forEach((p,i)=>{if(p.n)take(i,people.findIndex(m=>m.n===p.n))});
+   roster.forEach((p,i)=>{if(map[i]<0&&p.name&&people.filter(m=>m.name===p.name).length===1)take(i,people.findIndex(m=>m.name===p.name))});
+   roster.forEach((p,i)=>{if(map[i]<0)take(i,i)});
+   roster.forEach((p,i)=>{if(map[i]<0)take(i,people.findIndex((_,j)=>!used.has(j)))});
+   return map;
+  }
+  function syncBox(t,field='init',i){
+   const box=cfg.box?.(t);if(!box)return true;
+   const team=mine.teams[t],initial=field==='init',bulk=field==='roster';
+   if(!links[t]||initial||bulk)links[t]=mapping(t,box.players);
+   let changed=false;
+   function put(obj,k,v){if(obj[k]!==v){obj[k]=v;changed=true}}
+   if(initial&&team.name!==DEF[t].name&&team.name!==box.name.trim()&&box.name.trim()!==DEF[t].name)return true;
+   if(field==='team'||bulk||(initial&&team.name===DEF[t].name&&box.name.trim()))put(team,'name',box.name.trim().slice(0,40)||DEF[t].name);
+   if(field==='color'||bulk||(initial&&team.color===DEF[t].color&&box.color!==cfg.defaultColor?.[t]))put(team,'color',box.color);
+   const rows=box.players;
+   if(initial||bulk){
+    for(let j=0;j<slots;j++){
+     const src=rows[j],dst=team.players[links[t][j]];
+     if(initial&&dst.n&&dst.n!==src.n)continue;
+     if(initial&&dst.name&&src.name&&dst.name!==src.name&&!dst.n)continue;
+     if(bulk||!dst.n)put(dst,'n',src.n);
+     if(cfg.hasNames&&(bulk||!dst.name))put(dst,'name',src.name.slice(0,24));
+    }
+   }else if(field==='n'||field==='name'){
+    const src=rows[i];
+    if(field==='n'&&src.n){
+     const found=team.players.findIndex(m=>m.n===src.n);
+     if(found>=0&&found!==links[t][i]){
+      const j=links[t].indexOf(found);
+      [links[t][i],links[t][j]]=[found,links[t][i]];
+     }
+    }
+    const person=team.players[links[t][i]];
+    put(person,field,src[field].slice(0,field==='n'?2:24));
+    if(field==='name'&&!person.n&&src.n&&!team.players.some(p=>p.n===src.n))put(person,'n',src.n);
+    if(field==='n'&&cfg.hasNames&&src.name&&!person.name)put(person,'name',src.name.slice(0,24));
+   }
+   if(changed){syncWarning=save()?'':'พื้นที่เต็ม · บันทึกการเชื่อมข้อมูลไม่ได้';return !syncWarning}
+   return !syncWarning;
+  }
+  function scoreLines(t){
+   const rows=cfg.stats?.(t),box=cfg.box?.(t);
+   if(!rows||!box)return [];
+   if(box.name.trim()&&box.name.trim()!==mine.teams[t].name)return [];
+   const map=mapping(t,box.players),out=[];
+   map.forEach((idx,i)=>{
+    const m=mine.teams[t].players[idx],p=box.players[i];
+    if((p.n||m.n)?p.n!==m.n:(p.name&&m.name&&p.name!==m.name))return;
+    const stats=rows[i];if(!stats||(!p.n&&!p.name&&!stats.some(([,v])=>parseFloat(v)>0)))return;
+    out[idx]='<div style="grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 12px;padding:9px 12px;border:1px solid #518be744;border-radius:12px;background:#126aff0d;font-variant-numeric:tabular-nums"><small style="color:#7cb5ff">Box Score · เกมนี้</small>'+stats.map(([label,val])=>'<small>'+esc(label)+' <b>'+esc(val)+'</b></small>').join('')+'</div>';
+   });
+   return out;
+  }
   function html(){
+   const lines=scoreLines(tab);
    const T=mine.teams[tab],o=T.players,filled=o.filter(ready).length,teamFr=sum(heat.t[tab]);
-   const intro=title('Player Data','ข้อมูลผู้เล่น ทีม A และทีม B · ทีมละ '+slots+' คน','ข้อมูลเบื้องหลังที่ AI ใช้แยกตัวผู้เล่นในหน้า Live · สีเสื้อ เบอร์ รูป ลักษณะเด่น และ Heatmap การเคลื่อนที่ของแต่ละคน');
+   const intro=title('Player Data','ข้อมูลผู้เล่น ทีม A และทีม B · ทีมละ '+slots+' คน','รายชื่อและสีเสื้ออัปเดตจาก Box Score · สถิติเป็นของเกมปัจจุบัน ส่วน Heatmap สะสมจาก Live');
    const seg='<div class="mt-tabs" role="tablist" aria-label="เลือกทีม">'+mine.teams.map((t,i)=>'<button type="button" role="tab" data-mtab="'+i+'" aria-selected="'+(i===tab)+'"><i style="background:'+t.color+'"></i><small>'+(i?'B':'A')+'</small>'+esc(t.name)+'</button>').join('')+'</div>';
    const head='<div class="mt-team"><span class="mt-jersey" style="--shirt:'+T.color+';--num:'+ink(T.color)+'">'+esc(o.find(p=>p.n)?.n||'23')+'</span>'+
     '<label>ชื่อทีม<input maxlength="40" data-mtname value="'+esc(T.name)+'" aria-label="ชื่อทีม '+(tab?'B':'A')+'"></label><label>สีเสื้อ<input type="color" data-mcolor value="'+T.color+'" aria-label="สีเสื้อทีม '+(tab?'B':'A')+'"></label>'+
-    '<span class="mt-count"><b>'+filled+'/'+slots+'</b> คนกรอกครบ</span><button type="button" class="btn secondary" data-mine="export">ดาวน์โหลดไฟล์ทีม</button></div>';
+    '<span class="mt-count"><b>'+filled+'/'+slots+'</b> คนกรอกครบ</span><button type="button" class="btn secondary" data-mine="sync">ดึงจาก Box Score</button><button type="button" class="btn secondary" data-mine="export">ดาวน์โหลดไฟล์ทีม</button></div>';
    const ph=(i,k,v,lab)=>'<label class="mt-photo'+(v?' has':'')+'">'+(v?'<img src="'+v+'" alt="">':'<span>＋</span>')+'<small>'+lab+'</small><input type="file" accept="image/*" data-mphoto="'+i+'" data-side="'+k+'" aria-label="'+lab+' ผู้เล่นช่อง '+(i+1)+'"></label>'+(v?'<button type="button" class="mt-x" data-mine="clear" data-i="'+i+'" data-side="'+k+'" aria-label="ลบ'+lab+'">✕</button>':'');
    const card=(m,i)=>{const h=heat.p[tab+'-'+i],fr=sum(h);
     return '<li class="mt-card"><div class="mt-photos"><div>'+ph(i,'photo',m.photo,'รูปหน้า')+'</div><div>'+ph(i,'back',m.back,'รูปหลัง')+'</div></div><div class="mt-info">'+
      '<div class="mt-id"><input class="mt-no-in" inputmode="numeric" maxlength="2" placeholder="เบอร์" data-mp="'+i+'" data-field="n" value="'+esc(m.n)+'" aria-label="เบอร์ ผู้เล่นช่อง '+(i+1)+'"><input class="mt-name-in" maxlength="24" placeholder="ชื่อผู้เล่น" data-mp="'+i+'" data-field="name" value="'+esc(m.name)+'" aria-label="ชื่อ ผู้เล่นช่อง '+(i+1)+'"><code title="รหัสผู้เล่น">'+m.pid+'</code></div>'+
-     '<div class="mt-fields"><label>ส่วนสูง (ซม.)<input inputmode="numeric" maxlength="3" data-mp="'+i+'" data-field="h" value="'+esc(m.h)+'" placeholder="เช่น 182"></label>'+
+     (lines[i]||'')+'<div class="mt-fields"><label>ส่วนสูง (ซม.)<input inputmode="numeric" maxlength="3" data-mp="'+i+'" data-field="h" value="'+esc(m.h)+'" placeholder="เช่น 182"></label>'+
      '<label>รูปร่าง<select data-mp="'+i+'" data-field="build"><option value="">–</option>'+BUILDS.map(b=>'<option'+(b===m.build?' selected':'')+'>'+b+'</option>').join('')+'</select></label>'+
      '<label>ตำแหน่ง<select data-mp="'+i+'" data-field="pos"><option value="">–</option>'+POSS.map(b=>'<option'+(b===m.pos?' selected':'')+'>'+b+'</option>').join('')+'</select></label>'+
      '<label class="wide">จุดสังเกต<input maxlength="80" data-mp="'+i+'" data-field="marks" value="'+esc(m.marks)+'" placeholder="เช่น รองเท้าแดง ปลอกแขนขาว ผมยาวมัดจุก"></label></div>'+
@@ -68,7 +129,7 @@ window.SharkMyTeam=(()=>{
     '<div class="mt-th-btns"><button type="button" class="btn secondary" data-mine="heatpng"'+(teamFr?'':' disabled')+'>ดาวน์โหลดภาพ Heatmap</button><button type="button" class="btn ghost" data-mine="heatclear"'+(teamFr?'':' disabled')+'>ล้าง Heatmap ทีมนี้</button></div></div>'+
     heatSVG(heat.t[tab],{color:T.color})+'</div>';
    return '<section class="panel mt">'+intro+seg+head+teamHeat+'<ol class="mt-list">'+o.map(card).join('')+'</ol>'+
-    '<p class="mt-msg small" role="status">'+esc(msg||'บันทึกอัตโนมัติ · รูปถูกย่อให้เล็กลงก่อนเก็บ · ข้อมูลผูกกับช่องผู้เล่น เปลี่ยนเบอร์แล้ว Heatmap ยังเป็นของคนเดิม')+'</p></section>';
+    '<p class="mt-msg small" role="status">'+esc(syncWarning||msg||'บันทึกอัตโนมัติ · รูปถูกย่อให้เล็กลงก่อนเก็บ · ข้อมูลผูกกับช่องผู้เล่น เปลี่ยนเบอร์แล้ว Heatmap ยังเป็นของคนเดิม')+'</p></section>';
   }
   const fname=s=>s.replace(/[^\w\u0E00-\u0E7F-]+/g,'_');
   function exportFile(){
@@ -108,6 +169,12 @@ window.SharkMyTeam=(()=>{
    const tb=ev.target.closest?.('[data-mtab]');if(tb&&inMt(tb)){tab=+tb.dataset.mtab?1:0;msg='';repaint();return;}
    const b=ev.target.closest?.('[data-mine]');if(!b||!inMt(b))return;
    const k=b.dataset.mine,T=mine.teams[tab];
+   if(k==='sync'){
+    const side=tab;
+    window.scAsk?.('ใช้รายชื่อ เบอร์ สีเสื้อ และชื่อทีมจาก Box Score แทนข้อมูลทีมนี้? จับคู่ตามเบอร์ก่อน แล้วใช้ช่องเดิมสำหรับผู้เล่นที่เหลือ รูปและ Heatmap จะคงอยู่ในช่อง Data เดิม',{ok:'ดึงรายชื่อ'}).then(ok=>{
+     if(ok){const done=syncBox(side,'roster');msg=done?'อัปเดตจาก Box Score แล้ว':'';repaint()}
+    });return;
+   }
    if(k==='export')exportFile();
    else if(k==='heatpng')heatPng();
    else if(k==='heatclear'){const tb=tab;window.scAsk?.('ล้าง Heatmap ของ '+T.name+' ทั้งทีมและรายคน?',{ok:'ล้าง',danger:true}).then(ok=>{if(ok)clearHeat(tb);});}
@@ -136,10 +203,10 @@ window.SharkMyTeam=(()=>{
   });
   addEventListener('pagehide',saveHeat);
   return {
-   html,
+   html,syncBox,
    data:()=>({teams:mine.teams,heat:addHeat,flush:saveHeat}),
    backup:()=>({...mine,heat}),
-   restore(data){if(!data||mine.teams.some(t=>t.players.some(p=>p.n||p.name)))return;mine=clean(data);save();if(data.heat){heat=cleanHeat(data.heat);heatDirty=true;saveHeat();}}
+   restore(data){if(!data||mine.teams.some(t=>t.players.some(p=>p.n||p.name)))return;mine=clean(data);links=[null,null];save();if(data.heat){heat=cleanHeat(data.heat);heatDirty=true;saveHeat();}}
   };
  }
  return {create};

@@ -645,7 +645,10 @@ function teamsPage(){
  return head+'<section class="panel">'+title('Groups|กลุ่มการแข่งขัน','แตะชื่อกลุ่มหรือชื่อทีมเพื่อแก้ไข · เลือกกลุ่มในช่องท้ายแถวเพื่อย้ายทีม')+(empty||'<div class="lg-grid f5-grid">'+league.groups.map(card).join('')+free+'</div>')+'</section>';
 }
 
-const mineMod=window.SharkMyTeam?.create({key:'shark-court-5x5-myteam-v1',slots:F.SLOTS,mode:'5x5',panel,repaint:()=>paint()});
+const mineMod=window.SharkMyTeam?.create({key:'shark-court-5x5-myteam-v1',slots:F.SLOTS,mode:'5x5',panel,hasNames:true,defaultColor:['#2f7bff','#ff792e'],
+ box:t=>s.teams[t],
+ stats:t=>F.box(s)[t].players.map(r=>[['PTS',r.pts],['FG',r.fgm+'/'+r.fga+' · '+fmt(r.fgp)],['3PT',r.tpm+'/'+r.tpa],['FT',r.ftm+'/'+r.fta],['REB',r.reb],['AST',r.ast],['STL',r.stl],['BLK',r.blk],['TOV',r.tov],['PF',r.pf],['EFF',r.eff]]),repaint:()=>paint()});
+for(const t of [0,1])mineMod?.syncBox(t);
 const liveMod=window.SharkLive2D?.create({mode:'5x5',panel,data:()=>mineMod?.data()});
 function addTeam(gid){
  const box=panel.querySelector('[data-newteam="'+gid+'"]'),name=(box?.value||'').trim();
@@ -687,19 +690,20 @@ function regRosterInput(el){
 function rosterInput(el){
  const t=+el.dataset.fr,i=+el.dataset.slot,tm=s.teams[t],note=x=>{rosterMsg=x;const p=document.getElementById('f-roster-msg');if(p)p.textContent=x;};
  if(el.dataset.field==='n'){const err=numberInput(el,tm.players,i);if(err){note(err);return;}}else tm.players[i].name=el.value.slice(0,24);
- save();note(storageOK?'บันทึกรายชื่อแล้ว':'บันทึกไม่ได้ โปรดอย่ารีเฟรช');
+ save();const synced=mineMod?.syncBox(t,el.dataset.field,i);note(synced===false?'พื้นที่เต็ม · บันทึก Data ไม่ได้':storageOK?'บันทึกรายชื่อแล้ว':'บันทึกไม่ได้ โปรดอย่ารีเฟรช');
  const c=el.closest('.f-roster')?.querySelector('legend small');if(c)c.textContent=rosterCount(tm.players)+'/12 คน';
 }
 function applyReg(t,reg){
  const tm=s.teams[t],used=s.events.some(e=>e.team===t&&e.p!==null);
  tm.name=reg.name;tm.color=reg.color;
- if(!used||!rosterCount(tm.players)){tm.players=F.roster(reg.players);toast='ใช้ข้อมูลทีม '+reg.name+' จาก Teams · สีเสื้อและรายชื่อ '+rosterCount(reg.players)+' คน';}
+ if(!used||!rosterCount(tm.players)){tm.players=F.roster(reg.players);mineMod?.syncBox(t,'roster');toast='ใช้ข้อมูลทีม '+reg.name+' จาก Teams · สีเสื้อและรายชื่อ '+rosterCount(reg.players)+' คน';}
  else toast='ใช้ชื่อและสีเสื้อของ '+reg.name+' · รายชื่อเดิมยังอยู่ (ดึงรายชื่อได้ที่ Box Score › Roster)';
+ mineMod?.syncBox(t,'team');mineMod?.syncBox(t,'color');
 }
 function loadRoster(t){
  const reg=findTeam(s.teams[t].name);if(!reg||demo)return;
  if(s.events.some(e=>e.team===t&&e.p!==null)&&!(window.scGate||((k,m)=>window.confirm(m)))('roster'+t,'ดึงรายชื่อ '+reg.name+' จาก Teams?\nสถิติที่จดไว้ผูกกับช่องผู้เล่น 1–12 ช่องเดิมจะเปลี่ยนเป็นรายชื่อใหม่ตามลำดับ',()=>loadRoster(t),{ok:'ดึงรายชื่อ'}))return;
- Object.assign(s.teams[t],{name:reg.name,color:reg.color,players:F.roster(reg.players)});
+ Object.assign(s.teams[t],{name:reg.name,color:reg.color,players:F.roster(reg.players)});mineMod?.syncBox(t,'roster');
  rosterMsg='ดึงรายชื่อ '+reg.name+' แล้ว ('+rosterCount(reg.players)+' คน)';save();render();
 }
 function keepTeam(t){
@@ -825,6 +829,7 @@ function histAction(b){
   const e=archive.find(a=>a.gid===gid);if(!e)return;
   if(s.events.length)archiveCurrent();
   s=F.from(JSON.stringify(e.match));s.since=null;
+  for(const side of [0,1])mineMod?.syncBox(side);
   sel=null;pos=null;play='';team=0;logAll=false;Object.assign(view,{team:0,per:0,res:'all',range:'all',zone:'all',player:-1});
   histMsg='เปิดเกม '+rawName(0,s)+' พบ '+rawName(1,s)+' แล้ว · ดูสถิติได้ทุกหน้า หรือจดต่อในหน้า Live Stats';toast='';
   save();render();
@@ -972,10 +977,10 @@ panel.addEventListener('click',ev=>{
 });
 panel.addEventListener('input',ev=>{
  const t=ev.target;
- if(t.matches?.('[data-fname]')){if(demo)return;const i=+t.dataset.fname;s.teams[i].name=t.value.slice(0,40);save();head();panel.querySelectorAll('.team-big[data-team="'+i+'"] b').forEach(x=>x.textContent=rawName(i,s));return;}
+ if(t.matches?.('[data-fname]')){if(demo)return;const i=+t.dataset.fname;s.teams[i].name=t.value.slice(0,40);save();mineMod?.syncBox(i,'team');head();panel.querySelectorAll('.team-big[data-team="'+i+'"] b').forEach(x=>x.textContent=rawName(i,s));return;}
  if(t.matches?.('[data-fr]')){if(!demo)rosterInput(t);return;}
  if(t.matches?.('[data-rr]')){regRosterInput(t);return;}
- if(t.matches?.('[data-fcolor]')){if(demo||!hexOK(t.value))return;const i=+t.dataset.fcolor;s.teams[i].color=t.value;save();head();const f=t.closest('.f-roster');f?.style.setProperty('--kit',t.value);f?.querySelectorAll('.kit').forEach(x=>x.style.color=t.value);return;}
+ if(t.matches?.('[data-fcolor]')){if(demo||!hexOK(t.value))return;const i=+t.dataset.fcolor;s.teams[i].color=t.value;save();mineMod?.syncBox(i,'color');head();const f=t.closest('.f-roster');f?.style.setProperty('--kit',t.value);f?.querySelectorAll('.kit').forEach(x=>x.style.color=t.value);return;}
  if(t.matches?.('[data-tcolor]')){const m=league.teams.find(x=>x.id===t.dataset.tcolor);if(m&&hexOK(t.value)){m.color=t.value;t.parentElement.style.setProperty('--kit',t.value);}}
 });
 panel.addEventListener('change',ev=>{
