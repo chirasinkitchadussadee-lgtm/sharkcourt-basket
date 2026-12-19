@@ -1,0 +1,13 @@
+Copyright (c) 2026 SharkCourt. All rights reserved.
+
+This repository is public only so the SharkCourt Basket web app can be
+served through GitHub Pages. No licence is granted to copy, modify,
+redistribute or use this code, in whole or in part, for any purpose
+without prior written permission from the owner.
+
+สงวนลิขสิทธิ์ทั้งหมด · ห้ามคัดลอก แก้ไข เผยแพร่ หรือนำโค้ดนี้ไปใช้
+ไม่ว่าทั้งหมดหรือบางส่วน โดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษรจากเจ้าของ
+
+Third-party files keep their own licences: vendor/mediapipe (Apache-2.0,
+see vendor/mediapipe/NOTICE.txt), vendor/html2canvas and vendor/jspdf (MIT),
+fonts (SIL Open Font License).

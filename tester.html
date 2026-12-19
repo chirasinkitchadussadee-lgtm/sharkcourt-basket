@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pose Tester · SharkCourt Basket</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#060a11;color:#f2f6ff;font:16px/1.55 system-ui,sans-serif;color-scheme:dark}
+main{max-width:1040px;margin:auto;padding:22px 16px 48px}
+header,section,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;color:#8cb6ff;letter-spacing:2px;font-size:12px}
+a{color:#bcdaff;letter-spacing:normal;font-size:16px}
+h1{font-size:clamp(28px,5vw,46px);letter-spacing:-1px;margin:20px 0 4px}
+p{color:#a9bbd5;margin:0 0 18px}
+button,select,label{font:inherit;border:1px solid #304361;border-radius:12px;background:#101c2d;color:white;padding:10px 14px;min-height:46px;cursor:pointer}
+#start{background:#195fe3;border-color:#4287ff;font-weight:bold}
+#stop{color:#ffb5bb;background:#351720;border-color:#713144}
+button:disabled{opacity:.45;cursor:default}
+figure{margin:16px 0 0;position:relative;background:radial-gradient(ellipse,#152d4f,#080f1b);border:1px solid #263d5b;border-radius:18px 18px 0 0;overflow:hidden}
+video,canvas{display:block;width:100%;height:100%;object-fit:contain}
+video{height:min(55vh,580px)}canvas{position:absolute;inset:0;pointer-events:none}
+#hint{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#c4d9f7;padding:18px}
+#hint[hidden]{display:none}
+footer{background:#101b2c;padding:14px;border-radius:0 0 18px 18px;margin-bottom:14px}
+output{margin-right:auto;color:#b6cdf6}b{font-variant-numeric:tabular-nums;color:#91ffd6}
+input{accent-color:#408eff;width:18px;height:18px;vertical-align:middle}
+#hint.warn{color:#ffb85c;font-weight:700;padding:0 18px;text-align:center}
+</style>
+<main>
+<header><a id="back" href="./#live">← Live 2D</a>SHARKCOURT / LAB</header>
+<h1>Pose Tester</h1>
+<p>ตั้งกล้องให้นิ่ง เห็นผู้เล่นตั้งแต่หัวถึงเท้า แล้วลองยกแขนหรือก้าวไปด้านข้าง</p>
+<section>
+<select id="lens" aria-label="เลือกกล้อง"><option value="environment">กล้องหลัง</option><option value="user">กล้องหน้า</option></select>
+<select id="limit" aria-label="จำนวนคนสูงสุด"><option value="1">เดี่ยว</option><option value="6">3×3 · 6 คน</option><option value="10">5×5 · 10 คน</option></select>
+<button id="start">เปิดกล้อง</button><button id="clip">เลือกวิดีโอ</button><input id="file" type="file" accept="video/*" hidden>
+<button id="stop" disabled>หยุด</button>
+</section>
+<figure><video playsinline muted></video><canvas></canvas><div id="hint">เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ</div></figure>
+<footer><output>พร้อมทดสอบ</output><b id="count">0 คน</b><b id="fps">0 FPS</b></footer>
+<section><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
+<p>ประมวลผลในเครื่องเท่านั้น ไม่บันทึกภาพหรือส่งสถิติเข้า Data · เปลี่ยนกล้องหรือจำนวนคนได้หลังหยุด</p>
+</main>
+<script src="live2d.js?v=5"></script>
+<script>
+'use strict';
+const q=s=>document.querySelector(s),v=q('video'),c=q('canvas'),ctx=c.getContext('2d');
+if(location.search==='?mode=5')q('#back').href='./#5/live';
+let token=0,url='',raf=0,running=false;
+function statusText(t){q('output').textContent=t}
+function stop(msg='หยุดแล้ว'){
+ token++;running=false;cancelAnimationFrame(raf);
+ v.onended=null;v.onerror=null;v.pause();
+ v.srcObject?.getTracks().forEach(t=>t.stop());v.srcObject=null;
+ v.removeAttribute('src');v.load();
+ if(url)URL.revokeObjectURL(url);url='';
+ ctx.clearRect(0,0,c.width,c.height);
+ q('#hint').hidden=false;q('#count').textContent='0 คน';q('#fps').textContent='0 FPS';
+ q('#stop').disabled=true;q('#limit').disabled=q('#lens').disabled=false;
+ statusText(msg);
+}
+// Clip ended: stop detecting but keep the last frame and skeletons on screen.
+function finish(){
+ token++;running=false;cancelAnimationFrame(raf);v.onended=null;
+ q('#stop').disabled=true;q('#limit').disabled=q('#lens').disabled=false;
+ statusText('คลิปจบแล้ว · ภาพสุดท้ายยังแสดงอยู่ · เลือกวิดีโอเพื่อดูใหม่');
+}
+function draw(poses){
+ const w=c.width,h=c.height;
+ ctx.clearRect(0,0,w,h);
+ const ok=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&(p.visibility??1)>=.45;
+ const width=Math.max(2,Math.min(w,h)/260);
+ for(const pose of poses){
+  const pts=pose.filter(ok);
+  if(!pts.length)continue;
+  ctx.lineWidth=width;ctx.strokeStyle='#58c7ff';
+  if(q('#boxes').checked){
+   const xs=pts.map(p=>p.x*w),ys=pts.map(p=>p.y*h),pad=width*5;
+   const x=Math.max(0,Math.min(...xs)-pad),y=Math.max(0,Math.min(...ys)-pad);
+   ctx.strokeRect(x,y,Math.min(w,Math.max(...xs)+pad)-x,Math.min(h,Math.max(...ys)+pad)-y);
+  }
+  if(!q('#bones').checked)continue;
+  ctx.beginPath();
+  for(const [a,b] of SharkLive2D.BONES){
+   const A=pose[a],B=pose[b];if(!ok(A)||!ok(B))continue;
+   ctx.moveTo(A.x*w,A.y*h);ctx.lineTo(B.x*w,B.y*h);
+  }
+  ctx.lineWidth=width*2;ctx.strokeStyle='#061021';ctx.stroke();
+  ctx.lineWidth=width;ctx.strokeStyle='#9fff51';ctx.stroke();
+  for(const p of pts){ctx.beginPath();ctx.arc(p.x*w,p.y*h,width*1.7,0,Math.PI*2);ctx.fillStyle='#f0ff86';ctx.fill();ctx.strokeStyle='#101826';ctx.lineWidth=width*.5;ctx.stroke()}
+ }
+}
+async function start(file){
+ stop();const id=token;running=true;
+ q('#stop').disabled=false;q('#limit').disabled=q('#lens').disabled=true;
+ statusText(file?'กำลังเปิดภาพ…':'กำลังขอเปิดกล้อง…');q('#hint').textContent='เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ';q('#hint').classList.remove('warn');
+ try{
+  if(file){url=URL.createObjectURL(file);v.src=url}
+  else{
+   if(!navigator.mediaDevices?.getUserMedia)throw Error('camera');
+   const stream=await Promise.race([navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:q('#lens').value},width:{ideal:1280},height:{ideal:720}}}),new Promise((_,no)=>setTimeout(()=>no(Object.assign(Error('timeout'),{name:'TimeoutError'})),8000))]);
+   if(id!==token){stream.getTracks().forEach(t=>t.stop());return}
+   v.srcObject=stream;
+   stream.getVideoTracks()[0].onended=()=>{if(id===token)stop('กล้องถูกปิด')};
+  }
+  await v.play();if(id!==token)return;
+  q('#hint').hidden=true;if(file)v.pause();
+  statusText('กำลังโหลดโมเดล…');
+  const model=await SharkLive2D.loadModel(+q('#limit').value);
+  if(id!==token)return;
+  if(file){v.currentTime=0;await v.play();if(id!==token)return}
+  v.onended=()=>finish();v.onerror=()=>stop('เปิดภาพไม่ได้');
+  statusText('กำลังตรวจจับ');
+  let last=-1,frames=0,stamp=performance.now();
+  function loop(now){
+   if(id!==token)return;
+   if(v.readyState>=2&&v.videoWidth&&last!==v.currentTime){
+    last=v.currentTime;
+    if(c.width!==v.videoWidth||c.height!==v.videoHeight){c.width=v.videoWidth;c.height=v.videoHeight}
+    try{
+     const poses=model.detectForVideo(v,performance.now()).landmarks||[];
+     draw(poses);q('#count').textContent=poses.length+' คน';
+    }catch{stop('ตรวจจับไม่ได้ ลองโหมดเดี่ยวหรือโหลดหน้าใหม่');return}
+    frames++;if(now-stamp>=1000){q('#fps').textContent=Math.round(frames*1000/(now-stamp))+' FPS';frames=0;stamp=now}
+   }
+   raf=requestAnimationFrame(loop);
+  }
+  raf=requestAnimationFrame(loop);
+ }catch(e){if(id!==token)return;
+  const cam=!file&&(e.message==='camera'||['NotAllowedError','TimeoutError','SecurityError','NotFoundError','NotReadableError'].includes(e.name));
+  let framed=true;try{framed=window.self!==window.top}catch{}
+  const why=!cam?(v.srcObject||url?'โหลด AI ไม่สำเร็จ ลองรีเฟรชหน้า':'เปิดภาพไม่ได้ ลองเลือกคลิป MP4'):framed?'claude.ai ไม่อนุญาตให้หน้านี้ใช้กล้องสด · กด "เลือกวิดีโอ" แล้วถ่ายหรือเลือกคลิปแทน':e.name==='TimeoutError'?'กล้องไม่ตอบสนอง · ปิดแอปอื่นที่ใช้กล้อง หรือกด "เลือกวิดีโอ"':'เปิดกล้องไม่ได้ · ตรวจสิทธิ์กล้องในการตั้งค่า Safari หรือกด "เลือกวิดีโอ"';
+  stop(why);q('#hint').textContent='⚠ '+why;q('#hint').classList.add('warn');}
+}
+q('#start').onclick=()=>start();
+q('#stop').onclick=()=>stop();
+q('#clip').onclick=()=>q('#file').click();
+q('#file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)start(f)};
+q('#image').onchange=e=>v.style.opacity=e.target.checked?1:0;
+window.addEventListener('pagehide',()=>stop());
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&running)stop('หยุดเมื่อออกจากหน้า')});
+</script></html>
