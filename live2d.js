@@ -221,9 +221,9 @@ window.SharkLive2D=(()=>{
    if(cam.remote){endRemote();playing=false;cam.calib=false;calibUI();attachCam();controls();reset();nodes();return}
    stopStream();const video=vidEl();video.pause();video.removeAttribute('src');video.load();
    if(cam.url)URL.revokeObjectURL(cam.url);
-   cam.url='';playing=false;reset();cam.name='iPhone';cam.calib=false;cam.H=cam.Hi=null;cam.pairs=[];
+   cam.url='';playing=false;reset();cam.name='iPhone';cam.calib=false;
    const frame=cam.remote=document.createElement('iframe');
-   frame.title='จับคู่ iPhone';frame.src='tester.html?monitor=1';frame.style.cssText='width:100%;height:320px;border:0;border-radius:14px';
+   frame.title='จับคู่ iPhone';frame.src='tester.html?monitor=1&n='+(mode==='5x5'?10:6);frame.style.cssText='width:100%;height:320px;border:0;border-radius:14px';
    const feed=cam.feed=document.createElement('canvas');feed.style.cssText='width:100%;display:block;height:auto';
    const box=root.querySelector('.l2d-vbox');box.before(frame);box.prepend(feed);video.style.display='none';
    frame.addEventListener('shark-frame',e=>{
@@ -246,7 +246,7 @@ window.SharkLive2D=(()=>{
      processFrame(feed,{landmarks:poses},feed.width,feed.height);
     }
    });
-   controls();calibUI();note('เปิด Pose Tester บน iPhone แล้วเลือกส่งภาพ · จับคู่และตั้งมุมสนามบน iPad');
+   controls();calibUI();camStatus();note('ครั้งแรกสแกน QR ด้วยกล้อง iPhone · ครั้งต่อไปแค่เปิด Pose Tester บน iPhone ระบบเชื่อมเอง'+(cam.H?' · ใช้มุมสนามเดิม ถ้ากล้องย้ายให้กด ⌖ ตั้งมุมสนามใหม่':' · พอภาพขึ้นให้กด ⌖ ตั้งมุมสนาม'));
   }
   function vidEl(){
    if(cam.vid)return cam.vid;
@@ -257,6 +257,8 @@ window.SharkLive2D=(()=>{
   }
   function attachCam(){
    if(!root||src!=='cam')return;if(cam.remote&&!cam.remote.isConnected){endRemote();playing=false}const box=root.querySelector('.l2d-vbox');if(!box)return;
+   // A phone paired before by QR: start receiving straight away so the iPad only has to open Live.
+   if(!cam.remote&&!cam.stream&&!cam.url&&!cam.autoTried){cam.autoTried=true;let pr=null;try{pr=JSON.parse(localStorage.getItem('sc-pair-v1')||'null')}catch{}if(pr?.role==='view'&&pr.used){receivePhone();return}}
    const v=vidEl();if(v.parentNode!==box)box.prepend(v);
    if(!cam.cv){cam.cv=document.createElement('canvas');cam.cv.className='l2d-overlay';}
    if(cam.cv.parentNode!==box)box.append(cam.cv);
@@ -600,7 +602,7 @@ window.SharkLive2D=(()=>{
     '</div>';
   }
   function camBlock(){
-   return '<div class="l2d-cam"><div class="l2d-cbtns"><button class="btn secondary" type="button" data-l2d="phone">iPhone · รับภาพ / ยกเลิก</button><button type="button" class="btn primary" data-l2d="live">● กล้องสด</button>'+
+   return '<div class="l2d-cam"><div class="l2d-cbtns"><button class="btn secondary" type="button" data-l2d="phone">📱 รับภาพจากมือถือ / ปิด</button><button type="button" class="btn primary" data-l2d="live">● กล้องสด</button>'+
     '<label class="btn secondary l2d-file">🎥 ถ่ายวิดีโอ<input type="file" accept="video/*" capture="environment" data-l2d-video></label>'+
     '<label class="btn secondary l2d-file">📁 เลือกวิดีโอ<input type="file" accept="video/*" data-l2d-video></label>'+
     '<button type="button" class="btn ghost" data-l2d="calib">⌖ ตั้งมุมสนาม</button><a class="btn ghost l2d-tester" href="tester.html'+(mode==='5x5'?'?mode=5':'')+'">🧪 Pose Tester</a></div>'+

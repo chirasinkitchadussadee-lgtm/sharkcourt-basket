@@ -9,5 +9,5 @@ without prior written permission from the owner.
 ไม่ว่าทั้งหมดหรือบางส่วน โดยไม่ได้รับอนุญาตเป็นลายลักษณ์อักษรจากเจ้าของ
 
 Third-party files keep their own licences: vendor/mediapipe (Apache-2.0,
-see vendor/mediapipe/NOTICE.txt), vendor/html2canvas and vendor/jspdf (MIT),
+see vendor/mediapipe/NOTICE.txt), vendor/html2canvas, vendor/jspdf, vendor/peerjs and vendor/qrcode (MIT),
 fonts (SIL Open Font License).
