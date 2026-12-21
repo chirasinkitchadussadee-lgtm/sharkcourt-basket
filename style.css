@@ -2098,3 +2098,13 @@ html[data-theme=light] .l2d-linkbox small{color:#3d5a80}
 .l2d-vbox.mirv .l2d-mirv{display:block}
 .l2d-vbox.mirv video:not(.l2d-mirv),.l2d-vbox.mirv .l2d-mirror{display:none}
 .l2d-linkbox a.btn{align-self:flex-start;text-decoration:none}
+
+/* Camera people picker (v23): tap a person in the picture to keep or exclude them */
+.l2d-overlay{cursor:pointer}
+.l2d-vbox.calib .l2d-overlay{cursor:crosshair}
+.l2d-cam .l2d-assignwrap:empty{display:none}
+.l2d-cam .l2d-assign{margin-top:10px}
+.l2d-keep button[aria-pressed=true][data-l2d=keep]{background:#16a34a;color:#fff}
+.l2d-keep button[aria-pressed=true][data-l2d=hide]{background:#64748b;color:#fff}
+.l2d-hint{margin-top:6px;color:#a9c3e6}
+html[data-theme=light] .l2d-hint{color:#3d5a80}

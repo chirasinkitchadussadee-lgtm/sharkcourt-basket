@@ -109,41 +109,58 @@ window.SharkLive2D=(()=>{
   return pr;
  }
 
- // Experimental orange ball detection. Reject large floor regions and long thin lines.
- function findBall(px,w,h,prev){
-  const mask=new Uint8Array(w*h),queue=new Int32Array(w*h);
-  for(let i=0,j=0;i<mask.length;i++,j+=4){
+ // Experimental ball search by colour: orange/brown blobs that are round and not floor-sized.
+ // Live camera extras in o: lum (previous luma, replaced each call) prefers moving blobs, skip (pixel polygons of
+ // torsos and heads) ignores shirts and faces, size(u,v) is the expected radius in pixels from the court calibration,
+ // min is the smallest blob in pixels.
+ function findBall(px,w,h,prev,o){
+  const N=w*h,mask=new Uint8Array(N),queue=new Int32Array(N),before=o?.lum?.length===N?o.lum:null,now=o?new Uint8Array(N):null;
+  for(let i=0,j=0;i<N;i++,j+=4){
    const r=px[j],g=px[j+1],b=px[j+2];
+   if(now)now[i]=(r*77+g*150+b*29)>>8;
    if(r>85&&r>g*1.32&&g>b*1.24&&g>r*.24&&r-b>58)mask[i]=1;
   }
-  let best=null,score=0;
-  for(let i=0;i<mask.length;i++){
+  if(o)o.lum=now;
+  const inside=(x,y,q)=>{let c=false;for(let i=0,j=q.length-1;i<q.length;j=i++){const [xi,yi]=q[i],[xj,yj]=q[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)c=!c;}return c;};
+  const min=o?.min||12;let best=null,score=0;
+  for(let i=0;i<N;i++){
    if(!mask[i])continue;
-   let n=1,x0=w,y0=h,x1=0,y1=0,sx=0,sy=0;
+   let n=1,x0=w,y0=h,x1=0,y1=0,sx=0,sy=0,mv=0;
    queue[0]=i;mask[i]=0;
    for(let j=0;j<n;j++){
-    const a=queue[j],x=a%w,y=Math.floor(a/w);
+    const a=queue[j],x=a%w,y=(a-x)/w;
     x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);sx+=x;sy+=y;
+    if(before&&Math.abs(now[a]-before[a])>16)mv++;
     for(const b of [x?a-1:-1,x<w-1?a+1:-1,a-w,a+w])if(mask[b]){mask[b]=0;queue[n++]=b}
    }
    const W=x1-x0+1,H=y1-y0+1,fill=n/(W*H),round=Math.min(W,H)/Math.max(W,H);
-   if(n<12||round<.72||fill<.49||fill>.94||Math.max(W,H)>Math.min(w,h)*.16)continue;
-   const u=sx/n/w,v=sy/n/h,r=(W+H)/4/w;
-   const s=round-Math.abs(fill-.78)+Math.min(.15,n/500)+(prev?.r?Math.max(0,.45-3*Math.hypot(u-prev.u,v-prev.v)):0);
+   if(n<min||round<.72||fill<.49||fill>.94||Math.max(W,H)>Math.min(w,h)*.16)continue;
+   const cx=sx/n,cy=sy/n,u=cx/w,v=cy/h,r=(W+H)/4/w,near=prev?.r?Math.hypot(u-prev.u,v-prev.v):1;
+   if(o?.skip?.some(q=>inside(cx,cy,q)))continue;
+   let s=round-Math.abs(fill-.78)+Math.min(.15,n/500)+(prev?.r?Math.max(0,.45-3*near):0);
+   const e=o?.size?.(u,v);
+   if(e){const k=(W+H)/4/e;if(k<.4||k>3.5)continue;s+=.3*(1-Math.min(1,Math.abs(Math.log(k))/1.25));}
+   if(before)s+=mv/n>.08?.3:near<.03?0:-.25;
    if(s>score){best={u,v,r};score=s}
   }
   return best;
  }
- function ring(ctx,ball,w,h){
-  if(!ball)return;
-  ctx.save();ctx.lineWidth=2;ctx.strokeStyle='#ffbe46';ctx.shadowColor='#091124';ctx.shadowBlur=4;
-  ctx.beginPath();ctx.arc(ball.u*w,ball.v*h,Math.max(8,ball.r*w+5),0,Math.PI*2);ctx.stroke();ctx.restore();
+ function ring(ctx,ball,w,h,label){
+  if(!ball)return;const R=Math.max(8,ball.r*w+5),x=ball.u*w,y=ball.v*h;
+  ctx.save();ctx.lineWidth=label?3:2;ctx.strokeStyle='#ff9f1a';ctx.shadowColor='#091124';ctx.shadowBlur=4;
+  ctx.beginPath();ctx.arc(x,y,R,0,Math.PI*2);ctx.stroke();
+  if(label){ctx.shadowBlur=0;ctx.font='800 11px Inter, "IBM Plex Sans Thai", sans-serif';const t='🏀 ลูกบาส',tw=ctx.measureText(t).width;
+   ctx.fillStyle='rgba(255,159,26,.92)';ctx.fillRect(x-tw/2-5,y-R-21,tw+10,17);ctx.fillStyle='#1a0d00';ctx.fillText(t,x-tw/2,y-R-8);}
+  ctx.restore();
  }
  function create({mode,panel,data}){
   const g=GEO[mode],KEY='sc-live2d-'+mode+'-v1',OPP=['4','5','6','8','10'],clipId='l2d-clip-'+mode.replace('x','');
-  let pref={ball:true,bones:false,focus:'0',numbered:false,lineup:[[],[]],trails:true,labels:true,heat:true,heatDemo:false,calib:[]};
+  let pref={v:2,ball:true,bones:true,people:0,focus:'0',numbered:false,lineup:[[],[]],trails:true,labels:true,heat:true,heatDemo:false,calib:[]};
   try{const s=JSON.parse(localStorage.getItem(KEY)||'{}');pref={...pref,...s};if(!Array.isArray(pref.lineup)||!Array.isArray(pref.lineup[0]))pref.lineup=[Array.isArray(s.lineup)?s.lineup.filter(Number.isInteger):[],[]];
-   if(!Array.isArray(pref.calib))pref.calib=[];pref.calib=pref.calib.filter(p=>[p?.u,p?.v,p?.X,p?.Y].every(Number.isFinite));}catch{}
+   if(!Array.isArray(pref.calib))pref.calib=[];pref.calib=pref.calib.filter(p=>[p?.u,p?.v,p?.X,p?.Y].every(Number.isFinite));
+   if((s.v||0)<2){pref.bones=true;pref.v=2;}}catch{}
+  // Everyone the camera sees is drawn; this caps how many people the AI looks for (more people, slower phone).
+  const people=()=>Math.min(20,+pref.people||(mode==='5x5'?20:12));
   const keep=()=>{try{const {ws,opp,...o}=pref;localStorage.setItem(KEY,JSON.stringify(o));}catch{}};
   let src='cam',playing=false,speed=1,last=0,raf=0,root=null,msg='';
   let cur=null,rec=[],file=null,fileI=0,stats={},sim=null,drag=null,dirty=true,sideAt=0,sel=null,lastT=0;
@@ -228,7 +245,7 @@ window.SharkLive2D=(()=>{
   }
   function sendPoses(){
    if(!linked())return;const r3=n=>Math.round(n*1000)/1000;
-   lsend('pose',{p:cam.poses.slice(0,12).map(q=>({i:q.id||'',t:q.team,u:r3(q.u),v:r3(q.v),l:PIDX.flatMap(ix=>{const a=q.l[ix];return a?[r3(a.x),r3(a.y),Math.round((a.visibility??1)*100)/100]:[null,null,0];})})),
+   lsend('pose',{p:cam.poses.slice(0,20).map(q=>{const f=poseInfo(q);return {i:f.tracked?f.id:'',t:f.team,n:f.n,h:f.hidden?1:0,a:f.counted?1:0,c:f.court?1:0,u:r3(q.u),v:r3(q.v),l:PIDX.flatMap(ix=>{const a=q.l[ix];return a?[r3(a.x),r3(a.y),Math.round((a.visibility??1)*100)/100]:[null,null,0];})};}),
     b:cam.ball?{u:r3(cam.ball.u),v:r3(cam.ball.v),r:r3(cam.ball.r||0)}:null});
   }
   function sendStatus(){if(!root?.getClientRects().length)return;mir.stAt=performance.now();L?.send({k:'st',mode,playing,H:!!cam.H,Hm:cam.H||null,live:!!(cam.stream||cam.url),lm:cam.lmState,seen:cam.poses.length,on:cam.tracks.filter(vis_).length,calib:cam.calib,msg});}
@@ -286,8 +303,10 @@ window.SharkLive2D=(()=>{
     cur=f;account(f);dirty=true;return;
    }
    if(d.k==='pose'&&Array.isArray(d.p)){
-    mir.poses=d.p.slice(0,12).map(q=>{const l=[],a=Array.isArray(q?.l)?q.l:[];PIDX.forEach((ix,j)=>{const x=+a[j*3],y=+a[j*3+1];if(Number.isFinite(x)&&Number.isFinite(y))l[ix]={x,y,visibility:+a[j*3+2]||0};});
-     return l[0]&&Number.isFinite(+q.u)&&Number.isFinite(+q.v)?{id:String(q.i||'')||null,team:+q.t===1?1:0,u:+q.u,v:+q.v,l}:null;}).filter(Boolean);
+    mir.poses=d.p.slice(0,20).map(q=>{const l=[],a=Array.isArray(q?.l)?q.l:[];PIDX.forEach((ix,j)=>{const x=+a[j*3],y=+a[j*3+1];if(Number.isFinite(x)&&Number.isFinite(y))l[ix]={x,y,visibility:+a[j*3+2]||0};});
+     return l[0]&&Number.isFinite(+q.u)&&Number.isFinite(+q.v)?{id:String(q.i||'').slice(0,16)||null,team:+q.t===1?1:0,n:String(q.n??'').replace(/\D/g,'').slice(0,2),h:!!q.h,a:!!q.a,c:!!q.c,u:+q.u,v:+q.v,l}:null;}).filter(Boolean);
+    // Excluded people are not in the frames; keep a track for them so a tap can bring them back.
+    for(const q of mir.poses)if(q.id&&q.h&&!cam.tracks.some(k=>k.id===q.id))cam.tracks.push({id:q.id,team:q.team,n:q.n,x:0,y:0,fresh:false,lock:true,hidden:true});
     const b=d.b;mir.ball=b&&[b.u,b.v,b.r].every(Number.isFinite)?{u:b.u,v:b.v,r:b.r}:null;mir.poseAt=performance.now();return;
    }
    if(d.k==='img'&&typeof d.d==='string'&&d.d.startsWith('data:image/jpeg')&&d.d.length<400000){
@@ -380,15 +399,15 @@ window.SharkLive2D=(()=>{
 
   function ensureModel(){
    if(cam.lm||cam.lmState==='loading')return;cam.lmState='loading';camStatus();
-   loadModel(mode==='5x5'?12:8).then(lm=>{cam.lm=lm;cam.lmState='ready';camStatus();},e=>{cam.lmState='error';cam.err=String(e?.message||e).slice(0,160);camStatus();note('โหลด AI ไม่ได้ · ลองรีเฟรชหน้า หรือเปิดด้วย Safari/Chrome ตัวล่าสุด');});
+   loadModel(people()).then(lm=>{cam.lm=lm;cam.lmState='ready';camStatus();},e=>{cam.lmState='error';cam.err=String(e?.message||e).slice(0,160);camStatus();note('โหลด AI ไม่ได้ · ลองรีเฟรชหน้า หรือเปิดด้วย Safari/Chrome ตัวล่าสุด');});
   }
   const vis_=t=>!t.hidden&&t.fresh&&t.hits>=3;
   function camStatus(){
    const el=root?.querySelector('.l2d-cstat');if(!el)return;
    const ai=viewing()?(vidLive()?'วิดีโอสดและผลคำนวณจากมือถือ':'ภาพและผลคำนวณจากมือถือ'):{'':'AI ยังไม่โหลด',loading:'กำลังโหลด AI (ครั้งแรกประมาณ 20 MB)…',ready:'AI พร้อม',error:'โหลด AI ไม่ได้'}[cam.lmState];
-   if(viewing()){const st=mir.st;el.innerHTML='<span class="ok">● '+ai+'</span><span class="'+(st?.H?'ok':'')+'">● '+(st?.H?'มือถือตั้งมุมสนามแล้ว':'มือถือยังไม่ได้ตั้งมุมสนาม')+'</span>'+(st?.playing?'<span>เห็น '+st.seen+' คน · บนสนาม '+st.on+'</span>':'');return;}
+   if(viewing()){const st=mir.st;el.innerHTML='<span class="ok">● '+ai+'</span><span class="'+(st?.H?'ok':'')+'">● '+(st?.H?'มือถือตั้งมุมสนามแล้ว':'มือถือยังไม่ได้ตั้งมุมสนาม')+'</span>'+(st?.playing?'<span>เห็น '+st.seen+' คน · บนสนาม '+st.on+'</span>'+(pref.ball?'<span class="'+(mir.ball?'ok':'')+'">● ลูกบาส '+(mir.ball?'เห็น':'ไม่เห็น')+'</span>':''):'');return;}
    el.innerHTML='<span class="'+(cam.lmState==='ready'?'ok':cam.lmState==='error'?'bad':'')+'">● '+ai+'</span><span class="'+(cam.H?'ok':'')+'">● '+(cam.H?'ตั้งมุมสนามแล้ว ('+cam.pairs.length+' จุด)':'ยังไม่ได้ตั้งมุมสนาม')+'</span>'+
-    (cam.stream||cam.url?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>':'')+
+    (cam.stream||cam.url?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>'+(pref.ball?'<span class="'+(cam.ball?'ok':'')+'">● ลูกบาส '+(cam.ball?'เห็น':'ไม่เห็น')+'</span>':''):'')+
     (cam.lmState==='error'&&cam.err?'<span class="bad" title="'+esc(cam.err)+'">'+esc(cam.err.slice(0,60))+'</span>':'');
   }
   // Average shirt colour inside the torso (shoulders to hips) on a small copy of the frame.
@@ -396,7 +415,7 @@ window.SharkLive2D=(()=>{
    const q=[lms[11],lms[12],lms[24],lms[23]];if(q.some(p=>!p))return null;let r=0,gg=0,b=0,n=0;
    for(let i=1;i<5;i++)for(let j=1;j<5;j++){const a=i/5,c=j/5,top={x:q[0].x+(q[1].x-q[0].x)*a,y:q[0].y+(q[1].y-q[0].y)*a},bot={x:q[3].x+(q[2].x-q[3].x)*a,y:q[3].y+(q[2].y-q[3].y)*a};
     const x=Math.round((top.x+(bot.x-top.x)*c)*W),y=Math.round((top.y+(bot.y-top.y)*c)*H);if(x<0||y<0||x>=W||y>=H)continue;const k=(y*W+x)*4;r+=px[k];gg+=px[k+1];b+=px[k+2];n++;}
-   return n?[r/n,gg/n,b/n]:null;
+   return n&&Number.isFinite(r/n+gg/n+b/n)?[r/n,gg/n,b/n]:null;
   }
   function teamFor(c){
    if(!c)return 0;const d=[0,1].map(t=>{const [r,gg,b]=rgb(color(t)),dr=c[0]-r,dg=c[1]-gg,db=c[2]-b,rm=(c[0]+r)/2;return Math.sqrt((2+rm/256)*dr*dr+4*dg*dg+(2+(255-rm)/256)*db*db);});
@@ -411,19 +430,34 @@ window.SharkLive2D=(()=>{
    cam.lastV=vt;if(cam.detAt&&now>cam.detAt)cam.fps=cam.fps*.8+200/(now-cam.detAt);cam.detAt=now;
    processFrame(v,res,v.videoWidth,v.videoHeight);
   }
+  // Ball: skip shirts and faces, compare blob size with a real ball at that spot on the court, prefer moving blobs,
+  // and keep the last sighting for 0.35 s so the marker does not flicker.
+  function ballSearch(px,sw,sh){
+   const skip=[];
+   for(const p of cam.poses){const l=p.l,q=[l[11],l[12],l[24],l[23]];if(!q.every(a=>a&&(a.visibility??1)>.3))continue;
+    const cx=(q[0].x+q[1].x+q[2].x+q[3].x)/4,cy=(q[0].y+q[1].y+q[2].y+q[3].y)/4;skip.push(q.map(a=>[(cx+(a.x-cx)*.8)*sw,(cy+(a.y-cy)*.8)*sh]));
+    const nz=l[0];if(nz&&(nz.visibility??1)>.3){const r=Math.max(3,Math.hypot((l[11].x-l[12].x)*sw,(l[11].y-l[12].y)*sh)*.45),x=nz.x*sw,y=nz.y*sh;skip.push([[x-r,y-r],[x+r,y-r],[x+r,y+r],[x-r,y+r]]);}}
+   const size=cam.H&&cam.Hi?(u,v)=>{const [X,Y]=apply(cam.H,u,v);if(!(X>-3&&Y>-3&&X<g.W+3&&Y<g.H+3))return 0;
+    const a=apply(cam.Hi,X-.12,Y),b=apply(cam.Hi,X+.12,Y),c=apply(cam.Hi,X,Y-.12),d=apply(cam.Hi,X,Y+.12);
+    return Math.max(Math.hypot((a[0]-b[0])*sw,(a[1]-b[1])*sh),Math.hypot((c[0]-d[0])*sw,(c[1]-d[1])*sh))/2;}:null;
+   const o=cam.ballO||(cam.ballO={});o.skip=skip;o.size=size;o.min=sw>=600?8:12;
+   const b=findBall(px,sw,sh,cam.ball,o);
+   if(b){cam.ball=b;cam.ballT=cam.clock;}else if(cam.ball&&!(cam.clock-(cam.ballT??-9)<.35))cam.ball=null;
+  }
   function processFrame(v,res,width,height){
-   const sw=pref.ball?384:192,sh=Math.max(1,Math.round(sw*height/width));
+   const sw=pref.ball?640:192,sh=Math.max(1,Math.round(sw*height/width));
    if(!cam.sample)cam.sample=document.createElement('canvas');
    const sc=cam.sample;if(sc.width!==sw||sc.height!==sh){sc.width=sw;sc.height=sh;}
    const sx=sc.getContext('2d',{willReadFrequently:true});sx.drawImage(v,0,0,sw,sh);const px=sx.getImageData(0,0,sw,sh).data;
-   const dets=[];cam.ball=pref.ball?findBall(px,sw,sh,cam.ball):null;
+   const dets=[];
    cam.poses=(res?.landmarks||[]).map(l=>{
     const shirt=torso(l,px,sw,sh),tm=teamFor(shirt),A=[l[27],l[28]].filter(p=>p&&(p.visibility??1)>.3);
     let u,vv;if(A.length){u=A.reduce((s,p)=>s+p.x,0)/A.length;vv=Math.max(...A.map(p=>p.y));}
     else{const hip=[l[23],l[24]],sh2=[l[11],l[12]];u=(hip[0].x+hip[1].x)/2;const hy=(hip[0].y+hip[1].y)/2,sy=(sh2[0].y+sh2[1].y)/2;vv=hy+(hy-sy)*1.7;}
     const pose={l,team:tm,u,v:vv,id:null};
-    if(cam.H&&A.length){const [X,Y]=apply(cam.H,u,vv);if(X>=0&&Y>=0&&X<g.W&&Y<g.H)dets.push({x:X,y:Y,team:tm,pose,shirt});}
+    if(cam.H&&A.length){const [X,Y]=apply(cam.H,u,vv);if(X>=0&&Y>=0&&X<g.W&&Y<g.H){pose.court=true;dets.push({x:X,y:Y,team:tm,pose,shirt});}}
     return pose;});
+   if(pref.ball)ballSearch(px,sw,sh);else cam.ball=null;
    lastT=cam.clock;
    if(!cam.H){sendPoses();return;}track(dets,cam.clock);sendPoses();
    const f={t:+cam.clock.toFixed(2),players:cam.tracks.filter(vis_).map(t=>({id:t.id,team:t.team,n:t.n,x:+t.x.toFixed(2),y:+t.y.toFixed(2)})),ball:null};
@@ -466,10 +500,10 @@ window.SharkLive2D=(()=>{
     if(d.shirt)k.shirt=k.shirt?k.shirt.map((v,i)=>v*.9+d.shirt[i]*.1):d.shirt;
     d.pose.id=k.id;used.add(k);taken.add(d);
    }
-   // A numbered player lost behind others for up to 12 s gets the same track (and number) back,
+   // A numbered (or excluded) person lost behind others for up to 12 s gets the same track back,
    // but only when exactly one lost player and one new observation fit each other.
    const spare=dets.filter(d=>!taken.has(d)&&!held.has(d)&&!edges.some(e=>e.d===d&&!used.has(e.k)));
-   const fits=(k,d)=>{const gap=t-k.seen;return k.n&&!k.hidden&&!used.has(k)&&gap>1.3&&gap<12&&k.team===d.team&&
+   const fits=(k,d)=>{const gap=t-k.seen;return (k.n||k.hidden)&&!used.has(k)&&gap>1.3&&gap<12&&(k.hidden||k.team===d.team)&&
     Math.hypot(k.x-d.x,k.y-d.y)<Math.min(6,1+1.5*gap)&&(!k.shirt||!d.shirt||Math.hypot(...k.shirt.map((v,i)=>v-d.shirt[i]))<50);};
    for(const d of spare){
     const c=cam.tracks.filter(k=>fits(k,d));if(c.length!==1||spare.some(o=>o!==d&&fits(c[0],o)))continue;
@@ -483,17 +517,30 @@ window.SharkLive2D=(()=>{
      votes:[d.team?0:1,d.team?1:0],hits:1,fresh:true,lock:false,hidden:false};
     cam.tracks.push(k);d.pose.id=k.id;
    }
-   cam.tracks=cam.tracks.filter(k=>t-k.seen<(k.n?90:3)||k.id===sel);
+   cam.tracks=cam.tracks.filter(k=>t-k.seen<(k.n||k.hidden?90:3)||k.id===sel);
   }
   function approved(k){
    return !!(k&&k.fresh&&k.lock&&!k.hidden&&(pref.focus==='both'||Number(pref.focus)===k.team)&&(!pref.numbered||who(k.team,k.n)));
   }
 
+  // One description per detected person for the overlay, the iPad and taps: tracked on court, excluded, counted in Heatmap.
+  function poseInfo(p){
+   if(viewing())return {id:p.id,tracked:!!p.id,court:!!p.c,team:p.team,n:p.n||'',hidden:!!p.h,counted:!!p.a};
+   const k=p.id?cam.tracks.find(t=>t.id===p.id):null;
+   return {id:k?.id||null,tracked:!!k,court:!!p.court,team:k?k.team:p.team,n:k?.n||'',hidden:!!k?.hidden,counted:approved(k)};
+  }
+  const JOINTS=[0,11,12,13,14,15,16,23,24,25,26,27,28],seen_=a=>a&&(a.visibility??1)>=.25;
+  function poseLabel(f,i,hasH){
+   if(!hasH)return 'คน '+i;if(f.hidden)return '✕ ไม่เอา';if(!f.tracked)return f.court?'กำลังจับ…':'นอกสนาม';
+   const pr=who(f.team,f.n);return (f.n?'#'+f.n+(pr?.name?' '+pr.name:''):tname(f.team))+(f.counted?' ✓':'');
+  }
+  // People to draw and tap: the iPad shows the phone's; a paused live camera keeps moving, so its old skeletons are hidden.
+  const shownPoses=()=>viewing()?mir.poses:cam.stream&&!playing?[]:cam.poses;
   function drawOverlay(){
    const mv=viewing(),c=cam.cv,v=mv?mir.video:cam.vid;if(!c||!v||!c.isConnected)return;
    if(mv&&!c.parentNode?.classList.contains('mirv'))return;
    if(mv&&performance.now()-mir.poseAt>1000)mir.poses=[];
-   const Hi=mv?mir.Hi:cam.Hi,poses=mv?mir.poses:cam.poses,ball=mv?mir.ball:cam.ball;
+   const Hi=mv?mir.Hi:cam.Hi,poses=shownPoses(),ball=mv?mir.ball:cam.ball;
    const w=c.clientWidth,h=c.clientHeight,dpr=Math.min(2,devicePixelRatio||1);if(!w||!h)return;
    if(c.width!==Math.round(w*dpr)||c.height!==Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);}
    const x=c.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
@@ -501,14 +548,24 @@ window.SharkLive2D=(()=>{
     const P=(X,Y)=>{const [u,vv]=apply(Hi,X,Y);return [u*w,vv*h];};
     const edge=(a,b)=>{x.beginPath();for(let i=0;i<=20;i++){const [px,py]=P(a[0]+(b[0]-a[0])*i/20,a[1]+(b[1]-a[1])*i/20);i?x.lineTo(px,py):x.moveTo(px,py);}x.stroke();};
     const C=[[0,0],[g.W,0],[g.W,g.H],[0,g.H]];C.forEach((p,i)=>edge(p,C[(i+1)%4]));if(mode==='5x5')edge([14,0],[14,15]);x.setLineDash([]);}
-   if(pref.ball)ring(x,ball,w,h);
+   if(pref.ball)ring(x,ball,w,h,true);
+   const hasH=mv?!!mir.Hi:!!cam.H;let i=0;
    for(const p of poses){
-    const k=p.id&&cam.tracks.find(t=>t.id===p.id),col=k&&k.hidden?'#8892a6':color(k?k.team:p.team),L=p.l;
-    x.strokeStyle=col;x.lineWidth=3;x.lineCap='round';x.shadowColor='rgba(0,0,0,.6)';x.shadowBlur=3;
-    if(pref.bones)    for(const [a,b] of BONES){const A=L[a],B=L[b];if(!A||!B||(A.visibility??1)<.25||(B.visibility??1)<.25)continue;x.beginPath();x.moveTo(A.x*w,A.y*h);x.lineTo(B.x*w,B.y*h);x.stroke();}
-    x.shadowBlur=0;x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,4,0,7);x.fill();
-    if(k){const hd=L[0],lab=(k.n?'#'+k.n:k.id)+(k.lock?' •':'')+(k.id===sel?' ◀':'');x.font='700 13px Inter, sans-serif';const tw=x.measureText(lab).width;
-     x.fillStyle=col;x.fillRect(hd.x*w-tw/2-5,hd.y*h-30,tw+10,19);x.fillStyle=ink(col);x.fillText(lab,hd.x*w-tw/2,hd.y*h-16);}
+    i++;const f=poseInfo(p),L=p.l,picked=!!f.id&&f.id===sel,off=!f.tracked||f.hidden,col=off?'#a4afc2':color(f.team);
+    x.save();x.lineCap='round';x.lineJoin='round';x.globalAlpha=off?.75:1;
+    if(pref.bones){
+     const path=()=>{x.beginPath();for(const [a,b] of BONES){const A=L[a],B=L[b];if(!seen_(A)||!seen_(B))continue;x.moveTo(A.x*w,A.y*h);x.lineTo(B.x*w,B.y*h);}};
+     if(picked){x.strokeStyle='#ffffff';x.lineWidth=8;path();x.stroke();}
+     x.strokeStyle=col;x.lineWidth=picked?4.5:3;x.shadowColor='rgba(0,0,0,.6)';x.shadowBlur=3;if(off&&!f.hidden)x.setLineDash([5,5]);path();x.stroke();x.setLineDash([]);x.shadowBlur=0;
+     x.fillStyle='#ffffff';for(const j of JOINTS){const a=L[j];if(j&&seen_(a)){x.beginPath();x.arc(a.x*w,a.y*h,2.4,0,7);x.fill();}}
+     const hd=L[0],s1=L[11],s2=L[12];if(seen_(hd)){const r=seen_(s1)&&seen_(s2)?Math.max(5,Math.hypot((s1.x-s2.x)*w,(s1.y-s2.y)*h)*.3):6;x.strokeStyle=col;x.lineWidth=2.5;x.beginPath();x.arc(hd.x*w,hd.y*h,r,0,7);x.stroke();}
+    }
+    x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,4,0,7);x.fill();
+    const top=Math.min(...L.filter(seen_).map(a=>a.y*h),p.v*h),cx=(seen_(L[0])?L[0].x:p.u)*w,lab=poseLabel(f,i,hasH)+(picked?' ◀':'');
+    x.font='700 12px Inter, "IBM Plex Sans Thai", sans-serif';const tw=x.measureText(lab).width,lx=cx-tw/2-6,ly=Math.max(2,top-26);
+    x.fillStyle=off?'rgba(30,38,52,.88)':col;x.fillRect(lx,ly,tw+12,18);x.fillStyle=off?'#e8eef7':ink(col);x.fillText(lab,lx+6,ly+13);
+    if(picked){x.strokeStyle='#ffffff';x.lineWidth=2;x.strokeRect(lx-1,ly-1,tw+14,20);}
+    x.restore();
    }
    if(!mv&&cam.calib){cam.pairs.forEach((p,i)=>{x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,8,0,7);x.fill();x.fillStyle='#0b1220';x.font='800 11px Inter, sans-serif';x.textAlign='center';x.fillText(String(i+1),p.u*w,p.v*h+4);x.textAlign='start';});
     if(cam.pending){const px=cam.pending.u*w,py=cam.pending.v*h;x.strokeStyle='#ffd600';x.lineWidth=2;x.beginPath();x.arc(px,py,11,0,7);x.moveTo(px-18,py);x.lineTo(px+18,py);x.moveTo(px,py-18);x.lineTo(px,py+18);x.stroke();}}
@@ -520,7 +577,7 @@ window.SharkLive2D=(()=>{
   }
   function calibUI(){
    const el=root?.querySelector('.l2d-calib');if(!el)return;
-   el.hidden=!cam.calib;if(!cam.calib)return;
+   root.querySelector('.l2d-vbox')?.classList.toggle('calib',!!cam.calib);el.hidden=!cam.calib;if(!cam.calib)return;
    el.innerHTML='<b>ตั้งมุมสนาม · '+cam.pairs.length+' คู่</b><span>'+(cam.pending?'② แตะจุดสีเหลืองบนแผนที่ที่ตรงกับจุดนั้น':'① แตะจุดบนวิดีโอที่เป็นมุมหรือเส้นสนาม เช่น มุมสนาม มุมเขตโทษ กลางสนาม')+' · ต้องการอย่างน้อย 4 คู่ กระจายให้ทั่วสนาม</span>'+
     '<button type="button" class="btn ghost" data-l2d="cundo"'+(cam.pairs.length||cam.pending?'':' disabled')+'>ย้อนจุด</button><button type="button" class="btn primary" data-l2d="cdone"'+(cam.pairs.length>=4?'':' disabled')+'>เสร็จ</button>';
   }
@@ -592,7 +649,8 @@ window.SharkLive2D=(()=>{
    return `<div style="margin:12px 0;padding:14px;background:#0a1729;border:1px solid #254569;border-radius:16px;color:#eef6ff">
    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
    <label>Heatmap <select data-focus style="background:#112948;color:white;border-radius:10px;padding:9px">${['0','1','both'].map((v,i)=>'<option value="'+v+'" '+(pref.focus===v?'selected':'')+'>'+esc(i===2?'ทั้งสองทีม':tname(i))+'</option>').join('')}</select></label>
-   ${flag('numbered','เฉพาะเบอร์ที่ยืนยัน')}${flag('ball','ลูกบาสสีส้ม · ทดลอง')}${flag('bones','โครงกระดูก')}
+   ${flag('numbered','เฉพาะเบอร์ที่ยืนยัน')}${flag('ball','ตรวจจับลูกบาส · ทดลอง')}${flag('bones','โครงกระดูกในภาพ')}
+   <label>จับคนสูงสุด <select data-l2d-people style="background:#112948;color:white;border-radius:10px;padding:9px">${[6,10,15,20].map(n=>'<option value="'+n+'" '+(people()===n?'selected':'')+'>'+n+' คน</option>').join('')}</select></label>
    <button class="btn secondary" type="button" data-l2d="askcoach">✦ ผู้ช่วย AI</button></div>
    <div class="small" style="margin-top:9px;color:#a9c3e6" data-lock></div>
    <div data-coach hidden style="margin-top:12px">
@@ -700,23 +758,44 @@ window.SharkLive2D=(()=>{
     '<label class="btn secondary l2d-file">📁 เลือกวิดีโอ<input type="file" accept="video/*" data-l2d-video></label>'+
     '<button type="button" class="btn ghost" data-l2d="calib">⌖ ตั้งมุมสนาม</button><a class="btn ghost l2d-tester" href="tester.html'+(mode==='5x5'?'?mode=5':'')+'">🧪 Pose Tester</a></div>'+
     '<div class="l2d-link">'+linkHtml()+'</div><div class="l2d-vbox">'+emptyHtml()+'</div>'+
-    '<div class="l2d-calib" hidden></div><div class="l2d-cstat small"></div></div>';
+    '<div class="l2d-assignwrap">'+assignBar()+'</div><div class="l2d-calib" hidden></div><div class="l2d-cstat small"></div>'+
+    '<div class="l2d-hint small">แตะคนในภาพเพื่อเลือก ✓ เอา / ✕ ไม่เอา ใส่ทีมและเบอร์ · ✓ หลังชื่อ = บันทึกลง Heatmap · สีเทา = ไม่บันทึก</div></div>';
   }
   function assignBar(){
    if(src!=='cam'||!sel)return '';const k=cam.tracks.find(t=>t.id===sel);if(!k)return '';
-   const list=players(k.team);
-   return '<div class="l2d-assign"><b>จุด '+esc(k.n?'#'+k.n:k.id)+'</b><span class="l2d-seg sm">'+[0,1].map(t=>'<button type="button" data-l2d-team="'+t+'" aria-pressed="'+(k.team===t)+'"><i style="background:'+color(t)+'"></i>'+esc(tname(t))+'</button>').join('')+'</span>'+
-    '<span class="l2d-nums">'+(list.length?list.map(p=>'<button type="button" data-l2d-num="'+esc(p.n)+'" aria-pressed="'+(k.n===p.n)+'"'+(p.n?'':' disabled')+'>#'+esc(p.n||'?')+(p.name?' <small>'+esc(p.name)+'</small>':'')+'</button>').join(''):'<small class="muted">ยังไม่มีรายชื่อ · กรอกที่เมนู Data</small>')+'</span>'+
-    '<button type="button" class="btn ghost" data-l2d="hide">'+(k.hidden?'แสดงจุดนี้':'ซ่อน (กรรมการ/คนนอก)')+'</button><button type="button" class="btn ghost" data-l2d="unsel">ปิด</button></div>';
+   const list=players(k.team),pr=who(k.team,k.n);
+   return '<div class="l2d-assign"><b>'+esc(k.n?'#'+k.n+(pr?.name?' '+pr.name:''):'คนที่เลือก')+'</b>'+
+    '<span class="l2d-seg sm l2d-keep"><button type="button" data-l2d="keep" aria-pressed="'+!k.hidden+'">✓ เอา</button><button type="button" data-l2d="hide" aria-pressed="'+!!k.hidden+'">✕ ไม่เอา</button></span>'+
+    (k.hidden?'<small class="muted">ไม่บันทึกคนนี้ลงแผนที่และ Heatmap (เช่น กรรมการ คนดู ผู้เล่นทีมอื่น)</small>':
+    '<span class="l2d-seg sm">'+[0,1].map(t=>'<button type="button" data-l2d-team="'+t+'" aria-pressed="'+(k.team===t)+'"><i style="background:'+color(t)+'"></i>'+esc(tname(t))+'</button>').join('')+'</span>'+
+    '<span class="l2d-nums">'+(list.length?list.map(p=>'<button type="button" data-l2d-num="'+esc(p.n)+'" aria-pressed="'+(k.n===p.n)+'"'+(p.n?'':' disabled')+'>#'+esc(p.n||'?')+(p.name?' <small>'+esc(p.name)+'</small>':'')+'</button>').join(''):'<small class="muted">ยังไม่มีรายชื่อ · กรอกที่เมนู Data</small>')+'</span>')+
+    '<button type="button" class="btn ghost" data-l2d="unsel">ปิด</button></div>';
   }
-  function renderAssign(){const el=root?.querySelector('.l2d-assignwrap');if(el)el.innerHTML=assignBar();}
+  function renderAssign(){root?.querySelectorAll('.l2d-assignwrap').forEach(el=>{el.innerHTML=assignBar();});}
+  function showAssign(){renderAssign();dirty=true;nodes();const a=root?.querySelector('.l2d-assign');a?.scrollIntoView?.({block:'nearest',behavior:'smooth'});}
+  // Tap on the camera picture: pick the person under the finger (phone or iPad).
+  function pickAt(ev){
+   const r=cam.cv.getBoundingClientRect(),u=(ev.clientX-r.left)/r.width,v=(ev.clientY-r.top)/r.height,list=shownPoses();
+   let best=null,bd=9;
+   for(const p of list){const pts=p.l.filter(seen_);if(!pts.length)continue;
+    // the body box, its name tag above the head, and a little room for a finger
+    const xs=pts.map(a=>a.x),ys=pts.map(a=>a.y),x0=Math.min(...xs)-.015,x1=Math.max(...xs)+.015,y0=Math.min(...ys)-30/r.height,y1=Math.max(p.v,...ys)+.015;
+    const gap=Math.hypot(Math.max(x0-u,0,u-x1),Math.max(y0-v,0,v-y1)),d=gap?1+gap:Math.hypot(u-(x0+x1)/2,v-(y0+y1)/2);if(d<bd){bd=d;best=p;}}
+   if(!best||bd>1.05){note(list.length?'ไม่พบคนตรงจุดที่แตะ · แตะบนตัวคนในภาพ':'ยังไม่เห็นใครในภาพ · กด ▶ เริ่มวิเคราะห์ก่อน');return;}
+   const f=poseInfo(best);
+   if(!f.tracked){note(!(viewing()?mir.Hi:cam.H)?'ตั้งมุมสนามก่อน แล้วระบบจะเริ่มจับคนที่อยู่ในสนาม':f.court?'ระบบกำลังแยกคนนี้จากคนที่ยืนใกล้กัน · แตะอีกครั้งในอีกสักครู่':'คนนี้อยู่นอกสนามหรือไม่เห็นเท้า · ระบบไม่บันทึกคนนี้อยู่แล้ว');return;}
+   // The iPad only gets settled players in its frames: keep a stand-in track so the bar can open for a new one too.
+   if(viewing()&&!cam.tracks.some(k=>k.id===f.id))cam.tracks.push({id:f.id,team:f.team,n:f.n,x:0,y:0,fresh:false,lock:true,hidden:f.hidden});
+   sel=sel===f.id?null:f.id;showAssign();
+  }
+
   const lineupBlock=()=>[0,1].map(t=>{const lu=lineup(t),all=players(t);
    return '<div class="l2d-lu"><b><i style="background:'+color(t)+'"></i>'+esc(tname(t))+'</b>'+(all.length?'<div class="l2d-lineup">'+all.map(p=>'<button type="button" data-l2d-pick="'+t+'-'+p.slot+'" aria-pressed="'+lu.some(x=>x.slot===p.slot)+'">'+(p.photo?'<img src="'+p.photo+'" alt="">':'<b>'+esc(p.n||'?')+'</b>')+'<span>#'+esc(p.n||'?')+' '+esc(p.name||'')+'</span></button>').join('')+'</div>'
     :'<p class="muted small">ยังไม่มีรายชื่อ · กรอกที่เมนู Data</p>')+'</div>';}).join('');
   function html(){
    const on=heatOn();
-   return '<section class="panel l2d" data-l2d>'+title('Live 2D','แผนที่ผู้เล่นด้วย AI · '+(mode==='5x5'?'เต็มสนาม 5 ต่อ 5':'ครึ่งสนาม 3 ต่อ 3'),'กล้อง AI จับโครงร่างผู้เล่น แปลงเป็นตำแหน่งบนสนาม · แยกทีม A/B จากสีเสื้อในหน้า Data · แตะจุดบนแผนที่เพื่อใส่เบอร์ · ตำแหน่งสะสมเป็น Heatmap ในหน้า Data')+
-    (src==='cam'?settings():'')+ctl()+'<div class="l2d-stage'+(src==='cam'?' cam':'')+'">'+(src==='cam'?camBlock():'')+'<div class="l2d-map">'+court(mode,clipId)+'<div class="l2d-assignwrap">'+assignBar()+'</div></div></div>'+
+   return '<section class="panel l2d" data-l2d>'+title('Live 2D','แผนที่ผู้เล่นด้วย AI · '+(mode==='5x5'?'เต็มสนาม 5 ต่อ 5':'ครึ่งสนาม 3 ต่อ 3'),'กล้อง AI จับโครงร่างผู้เล่น แปลงเป็นตำแหน่งบนสนาม · แยกทีม A/B จากสีเสื้อในหน้า Data · แตะคนในภาพหรือจุดบนแผนที่เพื่อเลือกเอา/ไม่เอาและใส่เบอร์ · ตำแหน่งสะสมเป็น Heatmap ในหน้า Data')+
+    (src==='cam'?settings():'')+ctl()+'<div class="l2d-stage'+(src==='cam'?' cam':'')+'">'+(src==='cam'?camBlock():'')+'<div class="l2d-map">'+court(mode,clipId)+'</div></div>'+
     '<div class="l2d-legend">'+[0,1].map(t=>'<span><i style="background:'+color(t)+'"></i>'+esc(tname(t))+'</span>').join('')+'<a href="'+(mode==='5x5'?'#5/data':'#data')+'" class="small">แก้ชื่อและสีทีมที่ Data ›</a>'+
     '<label><input type="checkbox" data-l2d-opt="trails"'+(pref.trails?' checked':'')+'> เส้นทางวิ่ง</label><label><input type="checkbox" data-l2d-opt="labels"'+(pref.labels?' checked':'')+'> ชื่อผู้เล่น</label>'+
     '<label><input type="checkbox" data-l2d-opt="'+(src==='demo'?'heatDemo':'heat')+'"'+(on?' checked':'')+'> เก็บลง Heatmap ในหน้า Data</label></div>'+
@@ -726,7 +805,7 @@ window.SharkLive2D=(()=>{
     '<details class="panel l2d-how"><summary>วิธีใช้กล้อง AI ให้แม่น · รูปแบบไฟล์</summary><ol>'+
     '<li>ตั้งมือถือหรือ iPad บนขาตั้ง ยิ่งสูงยิ่งดี ให้เห็นสนามทั้งหมดและไม่ขยับกล้องระหว่างเกม</li>'+
     '<li>กด ⌖ ตั้งมุมสนาม: แตะจุดบนวิดีโอ แล้วแตะจุดเดียวกันบนแผนที่ อย่างน้อย 4 คู่ เช่น มุมสนามและมุมเขตโทษ · เส้นประสีเหลืองต้องทับเส้นสนามจริง</li>'+
-    '<li>ตั้งสีเสื้อทีม A และ B ในหน้า Data ให้ใกล้สีจริง AI แยกทีมจากสีเสื้อ · แตะจุดบนแผนที่เพื่อบอกเบอร์ หรือซ่อนกรรมการ</li>'+
+    '<li>ตั้งสีเสื้อทีม A และ B ในหน้า Data ให้ใกล้สีจริง AI แยกทีมจากสีเสื้อ · แตะคนในภาพกล้องหรือจุดบนแผนที่ เพื่อเลือกเอา/ไม่เอา ใส่ทีมและเบอร์ (ไม่เอากรรมการ คนดู)</li>'+
     '<li>ถ้าเปิดกล้องสดไม่ได้ ใช้ 🎥 ถ่ายวิดีโอ (เปิดกล้องของเครื่อง) แล้ว AI วิเคราะห์ทันทีหลังถ่าย · คลิปยาวให้แบ่งถ่ายเป็นช่วง</li></ol>'+
     '<p class="small muted">AI ทำงานในเครื่องนี้ ไม่ส่งภาพออกไปไหน · ผู้เล่นที่อยู่ไกลกล้องหรือยืนบังกันอาจหลุดชั่วคราว ระบบจะจับคนเดิมกลับเมื่อแยกออกมา · ไฟล์ JSON: <code>{"frames":[{"t":12.4,"players":[{"id":"T3","team":0,"n":"7","x":5.2,"y":7.1}]}]}</code> หน่วยเมตร '+(mode==='5x5'?'x 0–28 ตามความยาว y 0–15 ตามความกว้าง':'x 0–15 ตามความกว้าง y 0–11 จากเส้นหลังใต้แป้น')+' · team 0 = ทีม A · CSV เปิดใน Excel/Google Sheets ได้</p></details>';
   }
@@ -779,6 +858,7 @@ window.SharkLive2D=(()=>{
    const mk=ev.target.closest('[data-mark]');
    if(mk&&cam.calib){if(!cam.pending){note('แตะจุดบนวิดีโอก่อน แล้วค่อยแตะจุดบนแผนที่');return;}const [X,Y]=marks(mode)[+mk.dataset.mark];
     cam.pairs=cam.pairs.filter(p=>!(p.X===X&&p.Y===Y));cam.pairs.push({...cam.pending,X,Y});cam.pending=null;calibUI();drawMarks();drawOverlay();return;}
+   if(cam.cv&&ev.target===cam.cv&&!cam.calib&&src==='cam'){pickAt(ev);return;}
    if(cam.cv&&ev.target===cam.cv&&cam.calib){const r=cam.cv.getBoundingClientRect();cam.pending={u:clamp((ev.clientX-r.left)/r.width,0,1),v:clamp((ev.clientY-r.top)/r.height,0,1)};calibUI();drawMarks();drawOverlay();return;}
    const b=ev.target.closest('button');if(!b)return;
    if(b.dataset.prompt){chat(b.dataset.prompt);return}
@@ -804,11 +884,12 @@ window.SharkLive2D=(()=>{
    else if(k==='calib'){if(viewing()){note('ตั้งมุมสนามที่มือถือ: กด ⌖ ตั้งมุมสนาม บนมือถือ แล้วแตะจุดบนวิดีโอในมือถือ');return;}if(!cam.stream&&!cam.url){note('เปิดกล้องหรือวิดีโอก่อน แล้วค่อยตั้งมุมสนาม');return;}setCalib(true);note('ตั้งมุมสนาม: แตะจุดบนวิดีโอ แล้วแตะจุดเดียวกันบนแผนที่');}
    else if(k==='cundo'){if(cam.pending)cam.pending=null;else cam.pairs.pop();calibUI();drawMarks();drawOverlay();}
    else if(k==='cdone')setCalib(false);
-   else if(k==='hide'){const t=cam.tracks.find(x=>x.id===sel);if(t){t.hidden=!t.hidden;dirty=true;if(viewing())lsend('as',{id:t.id,team:t.team,n:t.n,hidden:t.hidden});}renderAssign();}
+   else if(k==='hide'||k==='keep'){const t=cam.tracks.find(x=>x.id===sel);if(t){t.hidden=k==='hide';dirty=true;if(viewing())lsend('as',{id:t.id,team:t.team,n:t.n,hidden:t.hidden});note(t.hidden?'ไม่เอาคนนี้แล้ว · ไม่บันทึกลงแผนที่และ Heatmap':'เอาคนนี้กลับมาแล้ว');}renderAssign();nodes();}
    else if(k==='unsel'){sel=null;renderAssign();dirty=true;nodes();}
   });
   panel.addEventListener('change',ev=>{
    const t=ev.target;if(!t.closest?.('.l2d'))return;if(t.matches('[data-focus]')){pref.focus=t.value;keep();side();return}
+   if(t.matches('[data-l2d-people]')){pref.people=+t.value||0;keep();if(cam.lm)loadModel(people()).then(lm=>{cam.lm=lm;},()=>{});note('AI จับคนได้สูงสุด '+people()+' คน'+(people()>12?' · ถ้ามือถือช้าให้ลดจำนวนลง':''));return;}
    if(t.matches('[data-l2d-speed]')){speed=+t.value||1;if(src==='cam'&&cam.url&&cam.vid)cam.vid.playbackRate=speed;return;}
    if(t.matches('[data-l2d-opt]')){pref[t.dataset.l2dOpt]=t.checked;keep();nodes();return;}
    if(t.matches('[data-l2d-video]')){const f=t.files?.[0];t.value='';if(f)useFile(f);return;}
@@ -833,7 +914,7 @@ window.SharkLive2D=(()=>{
    const p=cur.players.find(x=>x.id===drag.id);if(!p)return;p.x=clamp(pt.x/S,0,g.W);p.y=clamp(pt.y/S,0,g.H);
    const sp=sim?.pl.find(x=>x.id===drag.id);if(sp&&src==='demo'){sp.x=p.x;sp.y=p.y;sp.vx=sp.vy=0;}nodes();
   });
-  panel.addEventListener('pointerup',()=>{if(drag&&!drag.moved&&src==='cam'){sel=sel===drag.id?null:drag.id;renderAssign();dirty=true;nodes();}drag=null;});
+  panel.addEventListener('pointerup',()=>{if(drag&&!drag.moved&&src==='cam'){sel=sel===drag.id?null:drag.id;showAssign();}drag=null;});
   panel.addEventListener('pointercancel',()=>{drag=null;});
   return {html};
  }
