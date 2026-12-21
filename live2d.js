@@ -213,7 +213,11 @@ window.SharkLive2D=(()=>{
   function reset(){cam.ball=null;cam.detAt=0;rec=[];stats={};sim=null;cur=null;fileI=0;cam.tracks=[];cam.nextId=0;cam.clock=0;cam.lastV=-1;cam.poses=[];sel=null;lastT=0;}
 
   // ---- One shared Live (link.js): the phone films and computes; the iPad shows the same picture, map, stats and Heatmap ----
-  const L=window.SharkLink,mir={show:false,img:null,imgAt:0,stAt:0,sent:'',teams:null,st:null,other:'',pic:null};
+  const L=window.SharkLink,mir={show:false,img:null,imgAt:0,stAt:0,sent:'',teams:null,st:null,other:'',pic:null,
+   video:null,vstream:null,vt:-1,vLive:0,vidAt:0,vidOn:false,Hi:null,poses:[],ball:null,poseAt:0};
+  const framed=()=>{try{return window.self!==window.top}catch{return true}};
+  const PAGES='https://chirasinkitchadussadee-lgtm.github.io/sharkcourt-basket/';
+  const PIDX=[0,11,12,13,14,15,16,23,24,25,26,27,28]; // landmarks the iPad needs to draw labels and bones
   const role=()=>L?.pair?.role||'';
   const viewing=()=>role()==='host'&&!!L?.open&&src==='cam'&&!cam.stream&&!cam.url;
   const linked=()=>role()==='cam'&&!!L?.open;
@@ -222,11 +226,16 @@ window.SharkLive2D=(()=>{
    const d=dt_(),body=JSON.stringify([0,1].map(t=>{const T=d?.teams?.[t];return {name:T?.name||'',color:T?.color||'',players:(T?.players||[]).map(p=>({n:p.n||'',name:p.name||''}))}}));
    if(!force&&body===mir.sent)return;if(lsend('teams',{teams:JSON.parse(body)}))mir.sent=body;
   }
-  function sendStatus(){if(!root?.getClientRects().length)return;mir.stAt=performance.now();L?.send({k:'st',mode,playing,H:!!cam.H,live:!!(cam.stream||cam.url),lm:cam.lmState,seen:cam.poses.length,on:cam.tracks.filter(vis_).length,calib:cam.calib,msg});}
+  function sendPoses(){
+   if(!linked())return;const r3=n=>Math.round(n*1000)/1000;
+   lsend('pose',{p:cam.poses.slice(0,12).map(q=>({i:q.id||'',t:q.team,u:r3(q.u),v:r3(q.v),l:PIDX.flatMap(ix=>{const a=q.l[ix];return a?[r3(a.x),r3(a.y),Math.round((a.visibility??1)*100)/100]:[null,null,0];})})),
+    b:cam.ball?{u:r3(cam.ball.u),v:r3(cam.ball.v),r:r3(cam.ball.r||0)}:null});
+  }
+  function sendStatus(){if(!root?.getClientRects().length)return;mir.stAt=performance.now();L?.send({k:'st',mode,playing,H:!!cam.H,Hm:cam.H||null,live:!!(cam.stream||cam.url),lm:cam.lmState,seen:cam.poses.length,on:cam.tracks.filter(vis_).length,calib:cam.calib,msg});}
   // Phone: about 2.5 small pictures a second (video plus the AI overlay) while the link is not backed up.
   function pump(now){
    if(now-mir.stAt>1000)sendStatus();
-   const v=cam.vid;if(!(cam.stream||cam.url)||!v?.videoWidth||now-mir.imgAt<400||L.busy())return;mir.imgAt=now;
+   const v=cam.vid;if(!(cam.stream||cam.url)||!v?.videoWidth||now-mir.imgAt<400||now-mir.vidAt<3500||L.busy())return;mir.imgAt=now;
    const c=mir.pic||(mir.pic=document.createElement('canvas')),w=480,h=Math.round(w*v.videoHeight/v.videoWidth);
    if(c.width!==w||c.height!==h){c.width=w;c.height=h;}const x=c.getContext('2d');x.drawImage(v,0,0,w,h);
    if(cam.cv?.width&&cam.cv.isConnected)x.drawImage(cam.cv,0,0,w,h);
@@ -249,7 +258,9 @@ window.SharkLive2D=(()=>{
    if(d.k==='st'){
     if(role()!=='host')return;
     if(d.mode!==mode){mir.other=d.mode==='5x5'||d.mode==='3x3'?d.mode:'';mir.st=null;linkUI();return;}
-    mir.other='';mir.st=d;if(viewing()&&playing!==!!d.playing){playing=!!d.playing;if(!playing)dt_()?.flush?.();controls();}
+    mir.other='';mir.st=d;mir.Hi=Array.isArray(d.Hm)&&d.Hm.length===9&&d.Hm.every(Number.isFinite)?invert(d.Hm):null;
+    if(viewing()){const live=vidLive();lsend('vid',{ok:live||!root?.getClientRects().length?1:0,live:live?1:0});}
+    if(viewing()&&playing!==!!d.playing){playing=!!d.playing;if(!playing)dt_()?.flush?.();controls();}
     linkUI();camStatus();return;
    }
    if(d.m!==mode)return;
@@ -258,6 +269,7 @@ window.SharkLive2D=(()=>{
      players:(Array.isArray(T?.players)?T.players:[]).slice(0,15).map(p=>({n:String(p?.n??'').replace(/\D/g,'').slice(0,2),name:String(p?.name||'').slice(0,40)}))}));
      if(root){layerReset();dirty=true;renderAssign();}return;}
     if(d.k==='as'){const k=cam.tracks.find(x=>x.id===String(d.id));if(k)assignTrack(k,d.team,d.n,d.hidden);return;}
+    if(d.k==='vid'){if(d.ok)mir.vidAt=performance.now();if(!!d.live!==mir.vidOn){mir.vidOn=!!d.live;linkUI();}return;}
     if(d.k==='cmd'){
      if(d.c==='play'&&!!d.on!==playing)togglePlay();
      else if(d.c==='reset')restart();
@@ -273,10 +285,15 @@ window.SharkLive2D=(()=>{
     if(sel&&old.has(sel)&&!cam.tracks.some(k=>k.id===sel))cam.tracks.push({...old.get(sel),fresh:false});
     cur=f;account(f);dirty=true;return;
    }
+   if(d.k==='pose'&&Array.isArray(d.p)){
+    mir.poses=d.p.slice(0,12).map(q=>{const l=[],a=Array.isArray(q?.l)?q.l:[];PIDX.forEach((ix,j)=>{const x=+a[j*3],y=+a[j*3+1];if(Number.isFinite(x)&&Number.isFinite(y))l[ix]={x,y,visibility:+a[j*3+2]||0};});
+     return l[0]&&Number.isFinite(+q.u)&&Number.isFinite(+q.v)?{id:String(q.i||'')||null,team:+q.t===1?1:0,u:+q.u,v:+q.v,l}:null;}).filter(Boolean);
+    const b=d.b;mir.ball=b&&[b.u,b.v,b.r].every(Number.isFinite)?{u:b.u,v:b.v,r:b.r}:null;mir.poseAt=performance.now();return;
+   }
    if(d.k==='img'&&typeof d.d==='string'&&d.d.startsWith('data:image/jpeg')&&d.d.length<400000){
     const box=root?.querySelector('.l2d-vbox');if(!box)return;
     const im=mir.img||(mir.img=Object.assign(new Image(),{className:'l2d-mirror',alt:'ภาพสดจากมือถือ'}));
-    if(im.parentNode!==box)box.prepend(im);im.src=d.d;box.classList.add('has','mir');
+    if(im.parentNode!==box)box.prepend(im);im.src=d.d;if(!box.classList.contains('mirv'))box.classList.add('has','mir');
    }
   }
   function onLinkState(s){
@@ -284,11 +301,21 @@ window.SharkLive2D=(()=>{
    else{mir.st=null;mir.sent='';if(role()==='host')dropMirror();}
    linkUI();camStatus();
   }
+  // iPad: the phone's live camera as video. Shown once frames arrive; the still pictures stay as fallback.
+  const vidLive=()=>!!mir.vstream&&performance.now()-mir.vLive<2500;
+  function onVideo(st){
+   mir.vstream=st||null;mir.vt=-1;mir.vLive=0;
+   if(!st){if(mir.video)mir.video.srcObject=null;attachCam();camStatus();return;}
+   const v=mir.video||(mir.video=document.createElement('video'));
+   v.className='l2d-mirv';v.muted=true;v.playsInline=true;v.autoplay=true;v.setAttribute('playsinline','');v.setAttribute('muted','');
+   v.srcObject=st;v.play().catch(()=>{});attachCam();
+  }
   function linkUI(){const el=root?.querySelector('.l2d-link');if(el)el.innerHTML=linkHtml();}
   function linkHtml(){
+   if(framed()&&(mir.show||role()))return '<div class="l2d-linkbox"><b>⚠ ระบบมือถือ ↔ iPad ใช้ในหน้า claude.ai ไม่ได้</b><span>claude.ai ไม่ให้หน้าเว็บที่ฝังอยู่เชื่อมต่อเครื่องอื่นหรือเปิดกล้อง · เปิดเว็บจากลิงก์นี้บนทั้ง iPad และมือถือ</span><a class="btn primary" target="_blank" rel="noopener" href="'+PAGES+(mode==='5x5'?'#5/live':'#live')+'">เปิด SharkCourt Basket (GitHub Pages)</a></div>';
    const r=role();if(!L||!r)return '';
    const open=L.open,route=mode==='5x5'?'#5/live':'#live',btn=(k,t)=>'<button type="button" class="btn ghost" data-l2d="'+k+'">'+t+'</button>';
-   if(r==='cam')return '<div class="l2d-linkbox"><b>📱 เครื่องนี้เป็นกล้อง · ส่งภาพและผลคำนวณให้ iPad</b><span class="'+(open?'ok':'')+'">● '+(open?'เชื่อม iPad แล้ว · ข้อมูลไปรวมที่ iPad':esc(L.detail||'กำลังเชื่อม iPad…'))+'</span>'+
+   if(r==='cam')return '<div class="l2d-linkbox"><b>📱 เครื่องนี้เป็นกล้อง · ส่งภาพและผลคำนวณให้ iPad</b><span class="'+(open?'ok':'')+'">● '+(open?'เชื่อม iPad แล้ว · ข้อมูลไปรวมที่ iPad'+(mir.vidOn?' · iPad เห็นวิดีโอสด':''):esc(L.detail||'กำลังเชื่อม iPad…'))+'</span>'+
     '<small>ขั้นตอนบนเครื่องนี้: ● กล้องสด → ⌖ ตั้งมุมสนาม → ▶ เริ่มวิเคราะห์ · ใส่เบอร์ผู้เล่นและดูสถิติจาก iPad ได้เลย</small><span class="l2d-linkbtns">'+btn('unlink','ยกเลิกการจับคู่')+'</span></div>';
    const st=mir.st,qr=!L.pair.used||mir.show;
    const line=mir.other?'⚠ มือถือเปิดโหมด '+(mir.other==='5x5'?'5×5':'3×3')+' อยู่ · ให้เปิดหน้า Live โหมดเดียวกันทั้งสองเครื่อง':
@@ -296,7 +323,7 @@ window.SharkLive2D=(()=>{
     esc(L.detail||(L.pair.used?'รอมือถือเปิดหน้า Live…':'รอมือถือสแกน QR…'));
    return '<div class="l2d-linkbox"><b>🔗 iPad ดูสด · มือถือเป็นกล้องและให้ AI คำนวณ</b><span class="'+(open&&!mir.other?'ok':mir.other?'bad':'')+'">● '+line+'</span>'+
     (st?.msg&&open&&!st.playing?'<small>มือถือ: '+esc(st.msg)+'</small>':'')+
-    (qr?'<div class="l2d-qr"><div>'+(L.qr(L.link(route))||'<small>กำลังสร้าง QR…</small>')+'</div><small>สแกนด้วยกล้องมือถือครั้งเดียว · ครั้งต่อไปแค่เปิดหน้า Live ทั้งสองเครื่อง ระบบเชื่อมเอง · ต้องมีอินเทอร์เน็ตทั้งสองเครื่อง</small></div>':'')+
+    (qr?'<div class="l2d-qr"><div>'+(L.qr(L.link(route))||'<small>กำลังสร้าง QR…</small>')+'</div><small>สแกนด้วยกล้องมือถือครั้งเดียว · ครั้งต่อไปแค่เปิดหน้า Live ทั้งสองเครื่อง ระบบเชื่อมเอง · ไม่ต้องใช้ Wi-Fi เดียวกัน แค่มีอินเทอร์เน็ตทั้งสองเครื่อง (มือถือใช้ 4G/5G ได้)</small></div>':'')+
     '<span class="l2d-linkbtns">'+(L.pair.used?btn('mirror',mir.show?'ซ่อน QR':'แสดง QR (มือถือเครื่องใหม่)'):'')+btn('unlink','ยกเลิกการจับคู่')+'</span></div>';
   }
   function vidEl(){
@@ -311,11 +338,13 @@ window.SharkLive2D=(()=>{
    const v=vidEl();if(v.parentNode!==box)box.prepend(v);
    if(!cam.cv){cam.cv=document.createElement('canvas');cam.cv.className='l2d-overlay';}
    if(cam.cv.parentNode!==box)box.append(cam.cv);
-   const m=viewing()&&!!mir.img?.getAttribute('src');box.classList.toggle('mir',m);box.classList.toggle('has',!!(cam.stream||cam.url)||m);if(mir.img&&m&&mir.img.parentNode!==box)box.prepend(mir.img);
+   const mv=viewing()&&vidLive(),m=!mv&&viewing()&&!!mir.img?.getAttribute('src');box.classList.toggle('mirv',mv);box.classList.toggle('mir',m);box.classList.toggle('has',!!(cam.stream||cam.url)||m||mv);
+   if(mir.img&&m&&mir.img.parentNode!==box)box.prepend(mir.img);
+   if(mir.video&&mir.vstream&&viewing()&&mir.video.parentNode!==box){box.prepend(mir.video);mir.video.play().catch(()=>{});}
    if(cam.stream&&v.paused)v.play().catch(()=>{});
    drawOverlay();
   }
-  function stopStream(){if(cam.stream){cam.stream.getTracks().forEach(t=>t.stop());cam.stream=null;if(cam.vid)cam.vid.srcObject=null;}}
+  function stopStream(){if(cam.stream){if(L?.stream===cam.stream)L.setStream(null);cam.stream.getTracks().forEach(t=>t.stop());cam.stream=null;if(cam.vid)cam.vid.srcObject=null;}}
   function useFile(f){
    cam.blocked='';stopStream();if(cam.url)URL.revokeObjectURL(cam.url);cam.url=URL.createObjectURL(f);cam.name=f.name||'วิดีโอ';
    const v=vidEl();v.srcObject=null;v.src=cam.url;v.playbackRate=speed;v.load();reset();playing=false;
@@ -343,7 +372,7 @@ window.SharkLive2D=(()=>{
    try{
     cam.blocked='';note('กำลังขอเปิดกล้อง…');
     const s=await Promise.race([navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false}),new Promise((_,no)=>setTimeout(()=>no(Object.assign(Error('timeout'),{name:'TimeoutError'})),8000))]);
-    stopStream();if(cam.url){URL.revokeObjectURL(cam.url);cam.url='';}cam.stream=s;cam.name='กล้องสด';
+    stopStream();if(cam.url){URL.revokeObjectURL(cam.url);cam.url='';}cam.stream=s;cam.name='กล้องสด';if(role()==='cam')L.setStream(s,mode);
     const v=vidEl();v.removeAttribute('src');v.srcObject=s;reset();playing=false;ensureModel();attachCam();controls();camStatus();
     note(cam.H?'เปิดกล้องสดแล้ว · ใช้มุมสนามเดิม · กด ▶ เริ่มวิเคราะห์':'เปิดกล้องสดแล้ว · กด ⌖ ตั้งมุมสนาม ก่อน แล้วกด ▶ เริ่มวิเคราะห์');
    }catch(e){camBlocked(e&&e.name);}
@@ -356,7 +385,7 @@ window.SharkLive2D=(()=>{
   const vis_=t=>!t.hidden&&t.fresh&&t.hits>=3;
   function camStatus(){
    const el=root?.querySelector('.l2d-cstat');if(!el)return;
-   const ai=viewing()?'ภาพและผลคำนวณจากมือถือ':{'':'AI ยังไม่โหลด',loading:'กำลังโหลด AI (ครั้งแรกประมาณ 20 MB)…',ready:'AI พร้อม',error:'โหลด AI ไม่ได้'}[cam.lmState];
+   const ai=viewing()?(vidLive()?'วิดีโอสดและผลคำนวณจากมือถือ':'ภาพและผลคำนวณจากมือถือ'):{'':'AI ยังไม่โหลด',loading:'กำลังโหลด AI (ครั้งแรกประมาณ 20 MB)…',ready:'AI พร้อม',error:'โหลด AI ไม่ได้'}[cam.lmState];
    if(viewing()){const st=mir.st;el.innerHTML='<span class="ok">● '+ai+'</span><span class="'+(st?.H?'ok':'')+'">● '+(st?.H?'มือถือตั้งมุมสนามแล้ว':'มือถือยังไม่ได้ตั้งมุมสนาม')+'</span>'+(st?.playing?'<span>เห็น '+st.seen+' คน · บนสนาม '+st.on+'</span>':'');return;}
    el.innerHTML='<span class="'+(cam.lmState==='ready'?'ok':cam.lmState==='error'?'bad':'')+'">● '+ai+'</span><span class="'+(cam.H?'ok':'')+'">● '+(cam.H?'ตั้งมุมสนามแล้ว ('+cam.pairs.length+' จุด)':'ยังไม่ได้ตั้งมุมสนาม')+'</span>'+
     (cam.stream||cam.url?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>':'')+
@@ -395,7 +424,8 @@ window.SharkLive2D=(()=>{
     const pose={l,team:tm,u,v:vv,id:null};
     if(cam.H&&A.length){const [X,Y]=apply(cam.H,u,vv);if(X>=0&&Y>=0&&X<g.W&&Y<g.H)dets.push({x:X,y:Y,team:tm,pose,shirt});}
     return pose;});
-   lastT=cam.clock;if(!cam.H)return;track(dets,cam.clock);
+   lastT=cam.clock;
+   if(!cam.H){sendPoses();return;}track(dets,cam.clock);sendPoses();
    const f={t:+cam.clock.toFixed(2),players:cam.tracks.filter(vis_).map(t=>({id:t.id,team:t.team,n:t.n,x:+t.x.toFixed(2),y:+t.y.toFixed(2)})),ball:null};
    if(cam.ball){const [x,y]=apply(cam.H,cam.ball.u,cam.ball.v);if(x>=0&&y>=0&&x<g.W&&y<g.H)f.ball={x:+x.toFixed(2),y:+y.toFixed(2)}}
    cur=f;account(f);dirty=true;
@@ -460,16 +490,19 @@ window.SharkLive2D=(()=>{
   }
 
   function drawOverlay(){
-   const c=cam.cv,v=cam.vid;if(!c||!v||!c.isConnected)return;
+   const mv=viewing(),c=cam.cv,v=mv?mir.video:cam.vid;if(!c||!v||!c.isConnected)return;
+   if(mv&&!c.parentNode?.classList.contains('mirv'))return;
+   if(mv&&performance.now()-mir.poseAt>1000)mir.poses=[];
+   const Hi=mv?mir.Hi:cam.Hi,poses=mv?mir.poses:cam.poses,ball=mv?mir.ball:cam.ball;
    const w=c.clientWidth,h=c.clientHeight,dpr=Math.min(2,devicePixelRatio||1);if(!w||!h)return;
    if(c.width!==Math.round(w*dpr)||c.height!==Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);}
    const x=c.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
-   if(cam.Hi){x.strokeStyle='rgba(255,214,0,.6)';x.lineWidth=1.5;x.setLineDash([6,5]);
-    const P=(X,Y)=>{const [u,vv]=apply(cam.Hi,X,Y);return [u*w,vv*h];};
+   if(Hi){x.strokeStyle='rgba(255,214,0,.6)';x.lineWidth=1.5;x.setLineDash([6,5]);
+    const P=(X,Y)=>{const [u,vv]=apply(Hi,X,Y);return [u*w,vv*h];};
     const edge=(a,b)=>{x.beginPath();for(let i=0;i<=20;i++){const [px,py]=P(a[0]+(b[0]-a[0])*i/20,a[1]+(b[1]-a[1])*i/20);i?x.lineTo(px,py):x.moveTo(px,py);}x.stroke();};
     const C=[[0,0],[g.W,0],[g.W,g.H],[0,g.H]];C.forEach((p,i)=>edge(p,C[(i+1)%4]));if(mode==='5x5')edge([14,0],[14,15]);x.setLineDash([]);}
-   if(pref.ball)ring(x,cam.ball,w,h);
-   for(const p of cam.poses){
+   if(pref.ball)ring(x,ball,w,h);
+   for(const p of poses){
     const k=p.id&&cam.tracks.find(t=>t.id===p.id),col=k&&k.hidden?'#8892a6':color(k?k.team:p.team),L=p.l;
     x.strokeStyle=col;x.lineWidth=3;x.lineCap='round';x.shadowColor='rgba(0,0,0,.6)';x.shadowBlur=3;
     if(pref.bones)    for(const [a,b] of BONES){const A=L[a],B=L[b];if(!A||!B||(A.visibility??1)<.25||(B.visibility??1)<.25)continue;x.beginPath();x.moveTo(A.x*w,A.y*h);x.lineTo(B.x*w,B.y*h);x.stroke();}
@@ -477,7 +510,7 @@ window.SharkLive2D=(()=>{
     if(k){const hd=L[0],lab=(k.n?'#'+k.n:k.id)+(k.lock?' •':'')+(k.id===sel?' ◀':'');x.font='700 13px Inter, sans-serif';const tw=x.measureText(lab).width;
      x.fillStyle=col;x.fillRect(hd.x*w-tw/2-5,hd.y*h-30,tw+10,19);x.fillStyle=ink(col);x.fillText(lab,hd.x*w-tw/2,hd.y*h-16);}
    }
-   if(cam.calib){cam.pairs.forEach((p,i)=>{x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,8,0,7);x.fill();x.fillStyle='#0b1220';x.font='800 11px Inter, sans-serif';x.textAlign='center';x.fillText(String(i+1),p.u*w,p.v*h+4);x.textAlign='start';});
+   if(!mv&&cam.calib){cam.pairs.forEach((p,i)=>{x.fillStyle='#ffd600';x.beginPath();x.arc(p.u*w,p.v*h,8,0,7);x.fill();x.fillStyle='#0b1220';x.font='800 11px Inter, sans-serif';x.textAlign='center';x.fillText(String(i+1),p.u*w,p.v*h+4);x.textAlign='start';});
     if(cam.pending){const px=cam.pending.u*w,py=cam.pending.v*h;x.strokeStyle='#ffd600';x.lineWidth=2;x.beginPath();x.arc(px,py,11,0,7);x.moveTo(px-18,py);x.lineTo(px+18,py);x.moveTo(px,py-18);x.lineTo(px,py+18);x.stroke();}}
   }
   function drawMarks(){
@@ -530,6 +563,10 @@ window.SharkLive2D=(()=>{
    const rows=Object.values(stats).sort((a,b)=>a.team-b.team||b.dist-a.dist).slice(0,30);
    tb.innerHTML=rows.length?rows.map(r=>{const pr=who(r.team,r.n);return '<tr><td><i style="background:'+color(r.team)+'"></i>#'+esc(r.n||'?')+(pr?.name?' '+esc(pr.name):'')+'</td><td>'+esc(tname(r.team))+'</td><td>'+r.dist.toFixed(0)+' ม.</td><td>'+(r.top*3.6).toFixed(1)+' กม./ชม.</td></tr>';}).join(''):'<tr><td colspan="4" class="muted">กดเริ่มเพื่อเก็บระยะวิ่งและความเร็ว</td></tr>';
   }
+  // Keep the screen on while the phone films or the iPad watches (Screen Wake Lock where the browser has it).
+  let wakeL=null,wakeAt=0;
+  async function wake(on){try{if(on&&!wakeL&&navigator.wakeLock&&document.visibilityState==='visible'){const w=wakeL=await navigator.wakeLock.request('screen');w.addEventListener('release',()=>{if(wakeL===w)wakeL=null});}
+   else if(!on&&wakeL){const w=wakeL;wakeL=null;await w.release();}}catch{wakeL=null;}}
   function loop(now){
    raf=0;if(!root||!root.isConnected){unmount();return;}
    const dt=last?Math.min(.1,(now-last)/1000):0;last=now;
@@ -538,7 +575,12 @@ window.SharkLive2D=(()=>{
     else if(src==='file'&&file){const ft=(cur?.t??file.frames[0].t)+dt*speed;while(fileI<file.frames.length-1&&file.frames[fileI+1].t<=ft)fileI++;cur={...file.frames[fileI],t:ft};if(fileI>=file.frames.length-1){playing=false;controls();dt_()?.flush?.();}account(file.frames[fileI]);}
     else if(src==='cam'&&!viewing()&&now-(cam.detAt||0)>=90)detect(now);
    }
-   if(src==='cam'){drawOverlay();if(linked()&&root.getClientRects().length)pump(now);}
+   if(src==='cam'){
+    if(mir.vstream&&mir.video){const t=mir.video.currentTime;if(t!==mir.vt&&mir.video.readyState>=2){mir.vt=t;mir.vLive=now;}}
+    const box=root.querySelector('.l2d-vbox');if(box&&box.classList.contains('mirv')!==(viewing()&&vidLive()))attachCam();
+    drawOverlay();if(linked()&&root.getClientRects().length)pump(now);
+   }
+   if(now-wakeAt>5000){wakeAt=now;wake(!!(cam.stream||viewing()));}
    if(playing||dirty){nodes();dirty=false;}
    if(now-sideAt>450){sideAt=now;side();}
    raf=requestAnimationFrame(loop);
@@ -703,9 +745,9 @@ window.SharkLive2D=(()=>{
    const [a,b,c]=t.children;el.replaceWith(a);if(grid)grid.replaceWith(b);if(how)how.replaceWith(c);mount();
   }
   function layerReset(){const l=root?.querySelector('.l2d-players');if(l)l.dataset.ids='';return !!l;}
-  function unmount(){root=null;if(cam.url&&cam.vid&&!cam.vid.paused)cam.vid.pause();playing=false;if(raf){cancelAnimationFrame(raf);raf=0;}stopStream();dt_()?.flush?.();}
+  function unmount(){root=null;wake(false);if(cam.url&&cam.vid&&!cam.vid.paused)cam.vid.pause();playing=false;if(raf){cancelAnimationFrame(raf);raf=0;}stopStream();dt_()?.flush?.();}
   new MutationObserver(mount).observe(panel,{childList:true});
-  if(L){L.on(mode,{data:onLink,state:onLinkState});setInterval(()=>{if(role()==='host'&&L.open)sendTeams();},4000);}
+  if(L){L.on(mode,{data:onLink,state:onLinkState,video:onVideo});setInterval(()=>{if(role()==='host'&&L.open)sendTeams();},4000);}
 
   function download(kind){
    if(!rec.length){note('ยังไม่มีข้อมูลตำแหน่ง · กดเริ่มก่อน');return;}
@@ -751,7 +793,7 @@ window.SharkLive2D=(()=>{
     else{const n=b.dataset.l2dNum;if(k.n===n)k.n='';else{cam.tracks.forEach(t=>{if(t!==k&&t.team===k.team&&t.n===n)t.n='';});k.n=n;k.lock=true;}}
     if(cur){const p=cur.players.find(x=>x.id===k.id);if(p){p.team=k.team;p.n=k.n;}}if(viewing())lsend('as',{id:k.id,team:k.team,n:k.n,hidden:k.hidden});renderAssign();dirty=true;nodes();return;}
    const k=b.dataset.l2d;if(!k)return;
-   if(k==='mirror'){if(!L){note('โหลดตัวเชื่อมไม่ได้ · รีเฟรชหน้า');return}if(!role()){L.host();mir.show=true;L.start();}else mir.show=!mir.show;linkUI();L.load().then(linkUI,()=>{});return}
+   if(k==='mirror'){if(framed()){mir.show=!mir.show;linkUI();return}if(!L){note('โหลดตัวเชื่อมไม่ได้ · รีเฟรชหน้า');return}if(!role()){L.host();mir.show=true;L.start();}else mir.show=!mir.show;linkUI();L.load().then(linkUI,()=>{});return}
    if(k==='unlink'){(window.scAsk?window.scAsk('ยกเลิกการจับคู่มือถือกับ iPad ในเครื่องนี้? ต้องสแกน QR ใหม่ถึงจะเชื่อมได้อีก',{ok:'ยกเลิกการจับคู่',danger:true}):Promise.resolve(true)).then(y=>{if(!y)return;L?.forget();mir.teams=null;mir.st=null;mir.show=false;dropMirror();linkUI();camStatus();note('ยกเลิกการจับคู่แล้ว');});return}
    if(k==='askcoach'){const box=root.querySelector('[data-coach]');box.hidden=!box.hidden;if(!box.hidden)box.querySelector('input').focus();return}
    if(k==='sendcoach'){chat();return}

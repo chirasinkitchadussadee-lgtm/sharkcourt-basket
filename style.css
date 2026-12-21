@@ -2093,3 +2093,8 @@ body:is([data-section=data],[data-section=live]) .tabbar .menu a{flex:0 0 auto;p
 .l2d-vbox.mir video,.l2d-vbox.mir .l2d-overlay{display:none}
 html[data-theme=light] .l2d-linkbox{background:#eef4ff;border-color:#9bb8e6}
 html[data-theme=light] .l2d-linkbox small{color:#3d5a80}
+.l2d-mirv{width:100%;height:auto;background:#000}
+.l2d-vbox:not(.mirv) .l2d-mirv{display:none}
+.l2d-vbox.mirv .l2d-mirv{display:block}
+.l2d-vbox.mirv video:not(.l2d-mirv),.l2d-vbox.mirv .l2d-mirror{display:none}
+.l2d-linkbox a.btn{align-self:flex-start;text-decoration:none}

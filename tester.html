@@ -45,7 +45,7 @@ textarea{flex:1;min-width:150px;height:52px;border-radius:10px;background:#050d1
 <div id="auto" hidden><div id="qrbox"><div id="qr"></div><div><b id="autotitle">จับคู่ครั้งแรก · สแกน QR ด้วยกล้อง iPhone</b><p id="autotext">เปิดลิงก์ที่ขึ้นมาใน Safari แล้วกดเปิดกล้อง · ครั้งต่อไปเปิด Pose Tester บน iPhone ระบบเชื่อมให้เอง ไม่ต้องสแกนซ้ำ</p></div></div>
 <p class="autolinks"><button id="newphone" type="button" hidden>แสดง QR จับคู่มือถือเครื่องใหม่</button><button id="manual" type="button">ใช้รหัสแทน (ไม่มีอินเทอร์เน็ต)</button><button id="forget" type="button">ยกเลิกการจับคู่เครื่องนี้</button></p></div>
 <div id="steps">
-<p>ใช้ Wi-Fi เดียวกัน หรือให้ iPad ต่อฮอตสปอตของ iPhone หากเชื่อมไม่ได้ให้ลอง Wi-Fi ที่เครื่องคุยกันได้โดยตรง ส่งรหัสให้เครื่องของคุณเท่านั้น</p>
+<p>โหมดรหัสใช้ได้เมื่ออยู่ Wi-Fi เดียวกัน หรือให้ iPad ต่อฮอตสปอตของ iPhone (ถ้ามีอินเทอร์เน็ต ใช้ QR แทน ไม่ต้องใช้ Wi-Fi เดียวกัน) หากเชื่อมไม่ได้ให้ลอง Wi-Fi ที่เครื่องคุยกันได้โดยตรง ส่งรหัสให้เครื่องของคุณเท่านั้น</p>
 <section id="out" hidden><textarea id="code" readonly aria-label="รหัสที่ต้องคัดลอก"></textarea><button id="copy">คัดลอก</button></section>
 <section id="in" hidden><textarea id="paste" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="รหัสจากอีกเครื่อง"></textarea><button id="apply">เชื่อมต่อ</button></section>
 </div>
@@ -61,7 +61,7 @@ textarea{flex:1;min-width:150px;height:52px;border-radius:10px;background:#050d1
 <section><label><input id="basket" type="checkbox" checked> ลูกบาสสีส้ม · ทดลอง</label><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
 <p>โหมดส่งภาพจะส่งภาพจริงและจุดข้อต่อไปยังเครื่องที่จับคู่ แม้ซ่อนภาพบนจอ · ไม่มีเสียง ไม่บันทึกเข้า Data · เปิดหน้านี้ค้างไว้ทั้งสองเครื่อง</p>
 </main>
-<script src="live2d.js?v=8"></script>
+<script src="live2d.js?v=9"></script>
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script>
@@ -82,7 +82,7 @@ let pair=null,link=null,sig=null,manual=false,wantLive=false,retry=0;
 try{pair=JSON.parse(localStorage.getItem(PAIR)||'null');if(!/^[a-z0-9]{12,32}$/.test(pair?.room||''))pair=null}catch{pair=null}
 const join=params.get('join'),cap=['1','6','10'].includes(params.get('n'))?params.get('n'):'';
 if(/^[a-z0-9]{12,32}$/.test(join||'')){pair={room:join,role:'send',n:cap||'10'};try{localStorage.setItem(PAIR,JSON.stringify(pair))}catch{}history.replaceState(null,'',location.pathname)}
-const ICE=[{urls:'stun:stun.l.google.com:19302'},{urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'}];
+const ICE=[{urls:'stun:stun.l.google.com:19302'},{urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478','turn:eu-0.turn.peerjs.com:3478?transport=tcp','turn:us-0.turn.peerjs.com:3478?transport=tcp'],username:'peerjs',credential:'peerjsp'}];
 function server(){try{return JSON.parse(localStorage.getItem('sc-peer-server')||'null')||{}}catch{return {}}}
 const hostId=room=>'sharkcourt-'+room;
 function newRoom(){const a=new Uint8Array(12);crypto.getRandomValues(a);return Array.from(a,b=>'abcdefghijkmnpqrstuvwxyz23456789'[b&31]).join('')}
@@ -193,7 +193,7 @@ async function mode(next,keep){
  try{
   peer=p=new RTCPeerConnection({iceServers:autoOn()?ICE:[]});
   p.oniceconnectionstatechange=()=>{
-   if(peer===p&&['failed','disconnected','closed'].includes(p.iceConnectionState))disconnect('สัญญาณขาด · ตรวจ Wi-Fi แล้วจับคู่ใหม่')
+   if(peer===p&&['failed','disconnected','closed'].includes(p.iceConnectionState))disconnect(autoOn()?'สัญญาณขาด · ตรวจอินเทอร์เน็ตทั้งสองเครื่อง':'สัญญาณขาด · ตรวจ Wi-Fi แล้วจับคู่ใหม่')
   };
   if(send){bind(p,p.createDataChannel('shark-pose'));await localCode(p);if(peer===p)q('#in').hidden=false}
   else p.ondatachannel=e=>bind(p,e.channel);
@@ -213,7 +213,7 @@ q('#apply').onclick=async()=>{
   await p.setRemoteDescription(desc);if(peer!==p)return;
   q('#in').hidden=true;
   if(role==='view')await localCode(p);
-  if(peer===p&&channel?.readyState!=='open')timer=setTimeout(()=>{if(peer===p)disconnect('เชื่อมต่อไม่สำเร็จ · ลอง Wi-Fi เดียวกันแล้วจับคู่ใหม่')},role==='send'?25000:120000)
+  if(peer===p&&channel?.readyState!=='open')timer=setTimeout(()=>{if(peer===p)disconnect(autoOn()?'เชื่อมต่อไม่สำเร็จ · ตรวจอินเทอร์เน็ตทั้งสองเครื่อง':'เชื่อมต่อไม่สำเร็จ · ลอง Wi-Fi เดียวกันแล้วจับคู่ใหม่')},role==='send'?25000:120000)
  }catch{if(peer===p)disconnect('จับคู่ไม่ได้ · สร้างรหัสใหม่ทั้งสองเครื่อง')}
 };
 q('#copy').onclick=async()=>{
