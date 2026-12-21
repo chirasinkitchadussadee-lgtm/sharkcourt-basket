@@ -2077,3 +2077,19 @@ body:is([data-section=data],[data-section=live]) .tabbar .menu a{flex:0 0 auto;p
 .l2d-vempty.warn b{color:#ffb85c;font-size:1.05rem}
 .l2d-vact{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:8px}
 .l2d-vact .btn{min-height:46px;padding:0 18px}
+
+/* Phone ↔ iPad shared Live (v22): the phone films and computes, the iPad mirrors it */
+.l2d-link:empty{display:none}
+.l2d-linkbox{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:14px;background:#0a1729;border:1px solid #7fb4ff33;margin-bottom:10px}
+.l2d-linkbox .ok{color:#4ade80}.l2d-linkbox .bad{color:#fbbf24}
+.l2d-linkbox small{color:#a9c3e6}
+.l2d-linkbtns{display:flex;flex-wrap:wrap;gap:8px}
+.l2d-qr{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.l2d-qr>div{width:168px;height:168px;padding:10px;background:#fff;border-radius:12px;flex:none}
+.l2d-qr svg{width:100%;height:100%;display:block}
+.l2d-qr small{flex:1;min-width:180px}
+.l2d-mirror{display:none;width:100%;height:auto}
+.l2d-vbox.mir .l2d-mirror{display:block}
+.l2d-vbox.mir video,.l2d-vbox.mir .l2d-overlay{display:none}
+html[data-theme=light] .l2d-linkbox{background:#eef4ff;border-color:#9bb8e6}
+html[data-theme=light] .l2d-linkbox small{color:#3d5a80}
