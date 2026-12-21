@@ -112,8 +112,12 @@ window.SharkLive2D=(()=>{
  // Experimental ball search by colour: orange/brown blobs that are round and not floor-sized.
  // Live camera extras in o: lum (previous luma, replaced each call) prefers moving blobs, skip (pixel polygons of
  // torsos and heads) ignores shirts and faces, size(u,v) is the expected radius in pixels from the court calibration,
- // min is the smallest blob in pixels.
+ // min is the smallest blob in pixels, fix lists still look-alikes to ignore unless they move, and color 'yb' looks
+ // for the FIBA 3×3 yellow-blue ball instead. The result's m is 1 when the blob moved since the last call.
+ const inPoly=(x,y,q)=>{let c=false;for(let i=0,j=q.length-1;i<q.length;j=i++){const [xi,yi]=q[i],[xj,yj]=q[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)c=!c;}return c;};
+ const fixed=(o,u,v)=>!!o?.fix?.some(f=>Math.hypot(u-f.u,v-f.v)<Math.max(f.r*1.5,.015));
  function findBall(px,w,h,prev,o){
+  if(o?.color==='yb')return findBallYB(px,w,h,prev,o);
   const N=w*h,mask=new Uint8Array(N),queue=new Int32Array(N),before=o?.lum?.length===N?o.lum:null,now=o?new Uint8Array(N):null;
   for(let i=0,j=0;i<N;i++,j+=4){
    const r=px[j],g=px[j+1],b=px[j+2];
@@ -121,7 +125,6 @@ window.SharkLive2D=(()=>{
    if(r>85&&r>g*1.32&&g>b*1.24&&g>r*.24&&r-b>58)mask[i]=1;
   }
   if(o)o.lum=now;
-  const inside=(x,y,q)=>{let c=false;for(let i=0,j=q.length-1;i<q.length;j=i++){const [xi,yi]=q[i],[xj,yj]=q[j];if((yi>y)!==(yj>y)&&x<(xj-xi)*(y-yi)/(yj-yi)+xi)c=!c;}return c;};
   const min=o?.min||12;let best=null,score=0;
   for(let i=0;i<N;i++){
    if(!mask[i])continue;
@@ -136,31 +139,108 @@ window.SharkLive2D=(()=>{
    const W=x1-x0+1,H=y1-y0+1,fill=n/(W*H),round=Math.min(W,H)/Math.max(W,H);
    if(n<min||round<.72||fill<.49||fill>.94||Math.max(W,H)>Math.min(w,h)*.16)continue;
    const cx=sx/n,cy=sy/n,u=cx/w,v=cy/h,r=(W+H)/4/w,near=prev?.r?Math.hypot(u-prev.u,v-prev.v):1;
-   if(o?.skip?.some(q=>inside(cx,cy,q)))continue;
+   if(o?.skip?.some(q=>inPoly(cx,cy,q)))continue;
+   const moving=!!before&&mv/n>.08;if(!moving&&fixed(o,u,v))continue;
    let s=round-Math.abs(fill-.78)+Math.min(.15,n/500)+(prev?.r?Math.max(0,.45-3*near):0);
    const e=o?.size?.(u,v);
    if(e){const k=(W+H)/4/e;if(k<.4||k>3.5)continue;s+=.3*(1-Math.min(1,Math.abs(Math.log(k))/1.25));}
-   if(before)s+=mv/n>.08?.3:near<.03?0:-.25;
-   if(s>score){best={u,v,r};score=s}
+   if(before)s+=moving?.3:near<.03?0:-.25;
+   if(s>score){best={u,v,r,m:moving?1:0};score=s}
+  }
+  return best;
+ }
+ // FIBA 3×3 ball: yellow and blue panels. 1 = yellow, 2 = blue (hue, saturation and brightness from RGB).
+ // Maple floors and skin are more orange than this yellow; pale or grey blues are left out.
+ function ybClass(r,g,b){
+  if(b<r&&b<g){const mx=r>g?r:g,d=mx-b;return mx>=90&&d>=mx*.38&&(r>=g?g-b>=d*.7:r-b>=d*.75)?1:0;}
+  if(b>r&&b>g&&b>=45){const d=b-(r<g?r:g);return d>=b*.35&&g-r<=d*.83&&r-g<=d*.25?2:0;}
+  return 0;
+ }
+ // Every yellow patch is tried as part of a ball: a ball-sized window around it must hold both colours, and yellow
+ // must not continue outside it (lines, shirts, boards). A blue floor all around the ball is allowed; blue on one side
+ // only (a yellow line along blue paint, a blue shirt next to the ball) counts only while the patch moves or follows
+ // the last ball. Integral images keep each window to a few lookups.
+ const YB_OFF=[[0,0],[.45,0],[-.45,0],[0,.45],[0,-.45],[.32,.32],[-.32,.32],[.32,-.32],[-.32,-.32]];
+ function findBallYB(px,w,h,prev,o){
+  const N=w*h,W1=w+1,S=W1*(h+1),k=o?.yb?.N===N?o.yb:{N,iy:new Int32Array(S),ib:new Int32Array(S),im:new Int32Array(S),cls:new Uint8Array(N),q:new Int32Array(N)};
+  if(o)o.yb=k;
+  const {iy,ib,im,cls,q}=k,before=o?.lum?.length===N?o.lum:null,now=new Uint8Array(N);
+  for(let y=0,i=0;y<h;y++){
+   let ry=0,rb=0,rm=0;const a=(y+1)*W1+1,z=y*W1+1;
+   for(let x=0;x<w;x++,i++){
+    const j=i*4,r=px[j],gg=px[j+1],b=px[j+2],l=(r*77+gg*150+b*29)>>8,c=ybClass(r,gg,b);
+    now[i]=l;cls[i]=c;if(c===1)ry++;else if(c===2)rb++;
+    if(before&&(l>before[i]?l-before[i]:before[i]-l)>16)rm++;
+    iy[a+x]=iy[z+x]+ry;ib[a+x]=ib[z+x]+rb;im[a+x]=im[z+x]+rm;
+   }
+  }
+  if(o)o.lum=now;
+  const sum=(I,x0,y0,x1,y1)=>I[y1*W1+x1]-I[y0*W1+x1]-I[y1*W1+x0]+I[y0*W1+x0];
+  const cl=(t,m)=>t<0?0:t>m?m:t|0;
+  // Inner square ≈ disc of radius r; the ring runs from 1.15 r to 1.75 r.
+  const win=(cx,cy,r)=>{
+   const a=r*.886,x0=cl(Math.round(cx-a),w),x1=cl(Math.round(cx+a),w),y0=cl(Math.round(cy-a),h),y1=cl(Math.round(cy+a),h),A=(x1-x0)*(y1-y0);
+   if(A<4)return null;
+   const e=r*1.15,R=r*1.75,ex0=cl(Math.round(cx-e),w),ex1=cl(Math.round(cx+e),w),ey0=cl(Math.round(cy-e),h),ey1=cl(Math.round(cy+e),h),
+    ox0=cl(Math.round(cx-R),w),ox1=cl(Math.round(cx+R),w),oy0=cl(Math.round(cy-R),h),oy1=cl(Math.round(cy+R),h),Ao=(ox1-ox0)*(oy1-oy0)-(ex1-ex0)*(ey1-ey0);
+   const ring=I=>Ao>0?(sum(I,ox0,oy0,ox1,oy1)-sum(I,ex0,ey0,ex1,ey1))/Ao:0;
+   // Blue on the four sides of the ring (top, bottom, left, right); sides cut off by the picture edge are left out.
+   let lo=1,hi=0;const side=(a,b,c,d)=>{const n=(c-a)*(d-b);if(n<2)return;const f=sum(ib,a,b,c,d)/n;if(f<lo)lo=f;if(f>hi)hi=f;};
+   side(ox0,oy0,ox1,ey0);side(ox0,ey1,ox1,oy1);side(ox0,ey0,ex0,ey1);side(ex1,ey0,ox1,ey1);
+   return {fy:sum(iy,x0,y0,x1,y1)/A,fb:sum(ib,x0,y0,x1,y1)/A,oy:ring(iy),ob:ring(ib),asym:hi>lo?hi-lo:0,mv:before?sum(im,x0,y0,x1,y1)/A:0};
+  };
+  const minN=Math.max(2,(o?.min||8)>>2),maxSide=Math.min(w,h)*.16;
+  let best=null,score=-1e9,seeds=0;
+  for(let i=0;i<N&&seeds<400;i++){
+   if(cls[i]!==1)continue;
+   let n=1,x0=w,y0=h,x1=0,y1=0,sx=0,sy=0;q[0]=i;cls[i]=3;
+   for(let j=0;j<n;j++){
+    const a=q[j],x=a%w,y=(a-x)/w;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;sx+=x;sy+=y;
+    if(x&&cls[a-1]===1){cls[a-1]=3;q[n++]=a-1}if(x<w-1&&cls[a+1]===1){cls[a+1]=3;q[n++]=a+1}
+    if(y&&cls[a-w]===1){cls[a-w]=3;q[n++]=a-w}if(y<h-1&&cls[a+w]===1){cls[a+w]=3;q[n++]=a+w}
+   }
+   const m=Math.max(x1-x0+1,y1-y0+1),cx=sx/n,cy=sy/n;
+   if(n<minN||m>maxSide||o?.skip?.some(p=>inPoly(cx,cy,p)))continue;
+   seeds++;
+   const e=o?.size?.(cx/w,cy/h)||0,rs=[m*.55,m*.8,m*1.1,m*1.5];if(e)rs.push(e,e*1.5);
+   for(const r of rs){
+    if(r<2||r<m*.5||e&&(r/e<.4||r/e>3.5))continue;
+    for(const [dx,dy] of YB_OFF){
+     const X=cx+dx*r,Y=cy+dy*r,t=win(X+.5,Y+.5,r);
+     if(!t||t.fy<.08||t.fb<.08||t.oy>.3)continue;
+     const base=t.fy+t.fb+2*Math.min(t.fy,t.fb)-2*t.oy-.25*t.ob;if(base<.7)continue;
+     const u=X/w,v=Y/h,near=prev?.r?Math.hypot(u-prev.u,v-prev.v):1,moving=!!before&&t.mv>.08;
+     if(!moving&&(fixed(o,u,v)||t.asym>.45&&near>=.03))continue;
+     let s=base+(prev?.r?Math.max(0,.45-3*near):0);
+     if(e)s+=.3*(1-Math.min(1,Math.abs(Math.log(r/e))/1.25));
+     if(before)s+=moving?.3:near<.03?0:-.25;
+     if(s>score){score=s;best={u,v,r:r/w,m:moving?1:0,c:'yb'};}
+    }
+   }
   }
   return best;
  }
  function ring(ctx,ball,w,h,label){
-  if(!ball)return;const R=Math.max(8,ball.r*w+5),x=ball.u*w,y=ball.v*h;
-  ctx.save();ctx.lineWidth=label?3:2;ctx.strokeStyle='#ff9f1a';ctx.shadowColor='#091124';ctx.shadowBlur=4;
+  if(!ball)return;const R=Math.max(8,ball.r*w+5),x=ball.u*w,y=ball.v*h,yb=ball.c==='yb';
+  ctx.save();ctx.lineWidth=label?3:2;ctx.strokeStyle=yb?'#ffd21f':'#ff9f1a';ctx.shadowColor='#091124';ctx.shadowBlur=4;
   ctx.beginPath();ctx.arc(x,y,R,0,Math.PI*2);ctx.stroke();
+  if(yb){ctx.shadowBlur=0;ctx.lineWidth=2;ctx.strokeStyle='#2f6bff';ctx.beginPath();ctx.arc(x,y,R+2.5,0,Math.PI*2);ctx.stroke();}
   if(label){ctx.shadowBlur=0;ctx.font='800 11px Inter, "IBM Plex Sans Thai", sans-serif';const t='🏀 ลูกบาส',tw=ctx.measureText(t).width;
-   ctx.fillStyle='rgba(255,159,26,.92)';ctx.fillRect(x-tw/2-5,y-R-21,tw+10,17);ctx.fillStyle='#1a0d00';ctx.fillText(t,x-tw/2,y-R-8);}
+   ctx.fillStyle=yb?'rgba(255,210,31,.95)':'rgba(255,159,26,.92)';ctx.fillRect(x-tw/2-5,y-R-23,tw+10,17);ctx.fillStyle=yb?'#0b1d4d':'#1a0d00';ctx.fillText(t,x-tw/2,y-R-10);}
   ctx.restore();
  }
  function create({mode,panel,data}){
   const g=GEO[mode],KEY='sc-live2d-'+mode+'-v1',OPP=['4','5','6','8','10'],clipId='l2d-clip-'+mode.replace('x','');
-  let pref={v:2,ball:true,bones:true,people:0,focus:'0',numbered:false,lineup:[[],[]],trails:true,labels:true,heat:true,heatDemo:false,calib:[]};
+  let pref={v:2,ball:true,ballColor:'',bones:true,people:0,focus:'0',numbered:false,lineup:[[],[]],trails:true,labels:true,heat:true,heatDemo:false,calib:[]};
   try{const s=JSON.parse(localStorage.getItem(KEY)||'{}');pref={...pref,...s};if(!Array.isArray(pref.lineup)||!Array.isArray(pref.lineup[0]))pref.lineup=[Array.isArray(s.lineup)?s.lineup.filter(Number.isInteger):[],[]];
    if(!Array.isArray(pref.calib))pref.calib=[];pref.calib=pref.calib.filter(p=>[p?.u,p?.v,p?.X,p?.Y].every(Number.isFinite));
    if((s.v||0)<2){pref.bones=true;pref.v=2;}}catch{}
   // Everyone the camera sees is drawn; this caps how many people the AI looks for (more people, slower phone).
   const people=()=>Math.min(20,+pref.people||(mode==='5x5'?20:12));
+  // Ball colour: FIBA 3×3 yellow-blue by default in 3×3, orange in 5×5. The iPad shows what the phone uses.
+  const ballColor=()=>pref.ballColor==='yb'||pref.ballColor==='orange'?pref.ballColor:mode==='3x3'?'yb':'orange';
+  const ballKind=()=>viewing()&&(mir.st?.bc==='yb'||mir.st?.bc==='orange')?mir.st.bc:ballColor();
+  const ballName=()=>ballKind()==='yb'?'เหลือง-น้ำเงิน':'ส้ม';
   const keep=()=>{try{const {ws,opp,...o}=pref;localStorage.setItem(KEY,JSON.stringify(o));}catch{}};
   let src='cam',playing=false,speed=1,last=0,raf=0,root=null,msg='';
   let cur=null,rec=[],file=null,fileI=0,stats={},sim=null,drag=null,dirty=true,sideAt=0,sel=null,lastT=0;
@@ -227,7 +307,7 @@ window.SharkLive2D=(()=>{
    if(rec.length<MAXREC)rec.push(f);
    if(heatOn()&&!linked())dt_()?.heat?.({...f,players:f.players.filter(p=>(src!=='cam'||approved(cam.tracks.find(k=>k.id===p.id)))&&p.x>=0&&p.y>=0&&p.x<g.W&&p.y<g.H)});
   }
-  function reset(){cam.ball=null;cam.detAt=0;rec=[];stats={};sim=null;cur=null;fileI=0;cam.tracks=[];cam.nextId=0;cam.clock=0;cam.lastV=-1;cam.poses=[];sel=null;lastT=0;}
+  function reset(){cam.ball=null;cam.still=null;if(cam.ballO)cam.ballO.fix=[];cam.detAt=0;rec=[];stats={};sim=null;cur=null;fileI=0;cam.tracks=[];cam.nextId=0;cam.clock=0;cam.lastV=-1;cam.poses=[];sel=null;lastT=0;}
 
   // ---- One shared Live (link.js): the phone films and computes; the iPad shows the same picture, map, stats and Heatmap ----
   const L=window.SharkLink,mir={show:false,img:null,imgAt:0,stAt:0,sent:'',teams:null,st:null,other:'',pic:null,
@@ -246,9 +326,12 @@ window.SharkLive2D=(()=>{
   function sendPoses(){
    if(!linked())return;const r3=n=>Math.round(n*1000)/1000;
    lsend('pose',{p:cam.poses.slice(0,20).map(q=>{const f=poseInfo(q);return {i:f.tracked?f.id:'',t:f.team,n:f.n,h:f.hidden?1:0,a:f.counted?1:0,c:f.court?1:0,u:r3(q.u),v:r3(q.v),l:PIDX.flatMap(ix=>{const a=q.l[ix];return a?[r3(a.x),r3(a.y),Math.round((a.visibility??1)*100)/100]:[null,null,0];})};}),
-    b:cam.ball?{u:r3(cam.ball.u),v:r3(cam.ball.v),r:r3(cam.ball.r||0)}:null});
+    b:cam.ball?{u:r3(cam.ball.u),v:r3(cam.ball.v),r:r3(cam.ball.r||0),c:cam.ball.c||''}:null});
   }
-  function sendStatus(){if(!root?.getClientRects().length)return;mir.stAt=performance.now();L?.send({k:'st',mode,playing,H:!!cam.H,Hm:cam.H||null,live:!!(cam.stream||cam.url),lm:cam.lmState,seen:cam.poses.length,on:cam.tracks.filter(vis_).length,calib:cam.calib,msg});}
+  function sendStatus(){if(!root?.getClientRects().length)return;mir.stAt=performance.now();L?.send({k:'st',mode,playing,H:!!cam.H,Hm:cam.H||null,live:!!(cam.stream||cam.url),lm:cam.lmState,seen:cam.poses.length,on:cam.tracks.filter(vis_).length,calib:cam.calib,ball:pref.ball?1:0,bc:ballColor(),msg});}
+  // Ball detection runs on the phone: the iPad sends its choice there and follows what the phone reports.
+  function sendBall(){if(viewing()){mir.ballAt=performance.now();lsend('cmd',{c:'ball',on:pref.ball?1:0,bc:ballColor()});}}
+  function ballUI(){root?.querySelectorAll('[data-l2d-opt="ball"]').forEach(el=>el.checked=!!pref.ball);root?.querySelectorAll('[data-l2d-bc]').forEach(el=>el.value=ballColor());camStatus();}
   // Phone: about 2.5 small pictures a second (video plus the AI overlay) while the link is not backed up.
   function pump(now){
    if(now-mir.stAt>1000)sendStatus();
@@ -275,7 +358,9 @@ window.SharkLive2D=(()=>{
    if(d.k==='st'){
     if(role()!=='host')return;
     if(d.mode!==mode){mir.other=d.mode==='5x5'||d.mode==='3x3'?d.mode:'';mir.st=null;linkUI();return;}
-    mir.other='';mir.st=d;mir.Hi=Array.isArray(d.Hm)&&d.Hm.length===9&&d.Hm.every(Number.isFinite)?invert(d.Hm):null;
+    mir.other='';mir.st=d;
+    if(viewing()&&(d.bc==='yb'||d.bc==='orange')&&performance.now()-(mir.ballAt||0)>2500&&(d.bc!==ballColor()||!!d.ball!==!!pref.ball)){pref.ballColor=d.bc;pref.ball=!!d.ball;keep();ballUI();}
+    mir.Hi=Array.isArray(d.Hm)&&d.Hm.length===9&&d.Hm.every(Number.isFinite)?invert(d.Hm):null;
     if(viewing()){const live=vidLive();lsend('vid',{ok:live||!root?.getClientRects().length?1:0,live:live?1:0});}
     if(viewing()&&playing!==!!d.playing){playing=!!d.playing;if(!playing)dt_()?.flush?.();controls();}
     linkUI();camStatus();return;
@@ -290,6 +375,7 @@ window.SharkLive2D=(()=>{
     if(d.k==='cmd'){
      if(d.c==='play'&&!!d.on!==playing)togglePlay();
      else if(d.c==='reset')restart();
+     else if(d.c==='ball'){pref.ball=!!d.on;if(d.bc==='yb'||d.bc==='orange')pref.ballColor=d.bc;cam.ball=null;cam.still=null;if(cam.ballO)cam.ballO.fix=[];keep();ballUI();}
      sendStatus();return;}
     return;
    }
@@ -307,7 +393,7 @@ window.SharkLive2D=(()=>{
      return l[0]&&Number.isFinite(+q.u)&&Number.isFinite(+q.v)?{id:String(q.i||'').slice(0,16)||null,team:+q.t===1?1:0,n:String(q.n??'').replace(/\D/g,'').slice(0,2),h:!!q.h,a:!!q.a,c:!!q.c,u:+q.u,v:+q.v,l}:null;}).filter(Boolean);
     // Excluded people are not in the frames; keep a track for them so a tap can bring them back.
     for(const q of mir.poses)if(q.id&&q.h&&!cam.tracks.some(k=>k.id===q.id))cam.tracks.push({id:q.id,team:q.team,n:q.n,x:0,y:0,fresh:false,lock:true,hidden:true});
-    const b=d.b;mir.ball=b&&[b.u,b.v,b.r].every(Number.isFinite)?{u:b.u,v:b.v,r:b.r}:null;mir.poseAt=performance.now();return;
+    const b=d.b;mir.ball=b&&[b.u,b.v,b.r].every(Number.isFinite)?{u:b.u,v:b.v,r:b.r,c:b.c==='yb'?'yb':''}:null;mir.poseAt=performance.now();return;
    }
    if(d.k==='img'&&typeof d.d==='string'&&d.d.startsWith('data:image/jpeg')&&d.d.length<400000){
     const box=root?.querySelector('.l2d-vbox');if(!box)return;
@@ -405,9 +491,9 @@ window.SharkLive2D=(()=>{
   function camStatus(){
    const el=root?.querySelector('.l2d-cstat');if(!el)return;
    const ai=viewing()?(vidLive()?'วิดีโอสดและผลคำนวณจากมือถือ':'ภาพและผลคำนวณจากมือถือ'):{'':'AI ยังไม่โหลด',loading:'กำลังโหลด AI (ครั้งแรกประมาณ 20 MB)…',ready:'AI พร้อม',error:'โหลด AI ไม่ได้'}[cam.lmState];
-   if(viewing()){const st=mir.st;el.innerHTML='<span class="ok">● '+ai+'</span><span class="'+(st?.H?'ok':'')+'">● '+(st?.H?'มือถือตั้งมุมสนามแล้ว':'มือถือยังไม่ได้ตั้งมุมสนาม')+'</span>'+(st?.playing?'<span>เห็น '+st.seen+' คน · บนสนาม '+st.on+'</span>'+(pref.ball?'<span class="'+(mir.ball?'ok':'')+'">● ลูกบาส '+(mir.ball?'เห็น':'ไม่เห็น')+'</span>':''):'');return;}
+   if(viewing()){const st=mir.st;el.innerHTML='<span class="ok">● '+ai+'</span><span class="'+(st?.H?'ok':'')+'">● '+(st?.H?'มือถือตั้งมุมสนามแล้ว':'มือถือยังไม่ได้ตั้งมุมสนาม')+'</span>'+(st?.playing?'<span>เห็น '+st.seen+' คน · บนสนาม '+st.on+'</span>'+(pref.ball?'<span class="'+(mir.ball?'ok':'')+'">● ลูกบาส ('+ballName()+') '+(mir.ball?'เห็น':'ไม่เห็น')+'</span>':''):'');return;}
    el.innerHTML='<span class="'+(cam.lmState==='ready'?'ok':cam.lmState==='error'?'bad':'')+'">● '+ai+'</span><span class="'+(cam.H?'ok':'')+'">● '+(cam.H?'ตั้งมุมสนามแล้ว ('+cam.pairs.length+' จุด)':'ยังไม่ได้ตั้งมุมสนาม')+'</span>'+
-    (cam.stream||cam.url?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>'+(pref.ball?'<span class="'+(cam.ball?'ok':'')+'">● ลูกบาส '+(cam.ball?'เห็น':'ไม่เห็น')+'</span>':''):'')+
+    (cam.stream||cam.url?'<span>● '+esc(cam.name)+'</span>':'')+(playing?'<span>เห็น '+cam.poses.length+' คน · บนสนาม '+cam.tracks.filter(vis_).length+' · '+cam.fps.toFixed(0)+' ภาพ/วิ.</span>'+(pref.ball?'<span class="'+(cam.ball?'ok':'')+'">● ลูกบาส ('+ballName()+') '+(cam.ball?'เห็น':'ไม่เห็น')+'</span>':''):'')+
     (cam.lmState==='error'&&cam.err?'<span class="bad" title="'+esc(cam.err)+'">'+esc(cam.err.slice(0,60))+'</span>':'');
   }
   // Average shirt colour inside the torso (shoulders to hips) on a small copy of the frame.
@@ -440,8 +526,13 @@ window.SharkLive2D=(()=>{
    const size=cam.H&&cam.Hi?(u,v)=>{const [X,Y]=apply(cam.H,u,v);if(!(X>-3&&Y>-3&&X<g.W+3&&Y<g.H+3))return 0;
     const a=apply(cam.Hi,X-.12,Y),b=apply(cam.Hi,X+.12,Y),c=apply(cam.Hi,X,Y-.12),d=apply(cam.Hi,X,Y+.12);
     return Math.max(Math.hypot((a[0]-b[0])*sw,(a[1]-b[1])*sh),Math.hypot((c[0]-d[0])*sw,(c[1]-d[1])*sh))/2;}:null;
-   const o=cam.ballO||(cam.ballO={});o.skip=skip;o.size=size;o.min=sw>=600?8:12;
+   const o=cam.ballO||(cam.ballO={});o.skip=skip;o.size=size;o.min=sw>=600?8:12;o.color=ballColor();
    const b=findBall(px,sw,sh,cam.ball,o);
+   // Something ball-like that stays in one spot for 4 s (a spare ball, a logo) is remembered and skipped until it moves.
+   if(b&&!b.m){const st=cam.still;
+    if(st&&Math.hypot(b.u-st.u,b.v-st.v)<Math.max(b.r*1.5,.012)){if(cam.clock-st.t>4){(o.fix||(o.fix=[])).push({u:b.u,v:b.v,r:b.r});if(o.fix.length>12)o.fix.shift();cam.still=null;cam.ball=null;return;}}
+    else cam.still={u:b.u,v:b.v,t:cam.clock};}
+   else cam.still=null;
    if(b){cam.ball=b;cam.ballT=cam.clock;}else if(cam.ball&&!(cam.clock-(cam.ballT??-9)<.35))cam.ball=null;
   }
   function processFrame(v,res,width,height){
@@ -608,7 +699,7 @@ window.SharkLive2D=(()=>{
    root.classList.toggle('no-labels',!pref.labels);
    if(pref.trails){const tail=rec.slice(-25);trails.querySelectorAll('polyline').forEach(l=>{const id=l.dataset.id;l.setAttribute('points',tail.map(f=>{const p=f.players.find(x=>x.id===id);return p?(p.x*S).toFixed(1)+','+(p.y*S).toFixed(1):'';}).filter(Boolean).join(' '));});}
    trails.style.display=pref.trails?'':'none';
-   const b=root.querySelector('.l2d-ball');if(cur?.ball){b.setAttribute('cx',(cur.ball.x*S).toFixed(1));b.setAttribute('cy',(cur.ball.y*S).toFixed(1));}else b.setAttribute('cx',-50);
+   const b=root.querySelector('.l2d-ball');b.classList.toggle('yb',ballKind()==='yb');if(cur?.ball){b.setAttribute('cx',(cur.ball.x*S).toFixed(1));b.setAttribute('cy',(cur.ball.y*S).toFixed(1));}else b.setAttribute('cx',-50);
   }
   function side(){
    if(!root)return;const info=root.querySelector('[data-lock]');if(info)info.textContent=summary();
@@ -649,7 +740,9 @@ window.SharkLive2D=(()=>{
    return `<div style="margin:12px 0;padding:14px;background:#0a1729;border:1px solid #254569;border-radius:16px;color:#eef6ff">
    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
    <label>Heatmap <select data-focus style="background:#112948;color:white;border-radius:10px;padding:9px">${['0','1','both'].map((v,i)=>'<option value="'+v+'" '+(pref.focus===v?'selected':'')+'>'+esc(i===2?'ทั้งสองทีม':tname(i))+'</option>').join('')}</select></label>
-   ${flag('numbered','เฉพาะเบอร์ที่ยืนยัน')}${flag('ball','ตรวจจับลูกบาส · ทดลอง')}${flag('bones','โครงกระดูกในภาพ')}
+   ${flag('numbered','เฉพาะเบอร์ที่ยืนยัน')}${flag('ball','ตรวจจับลูกบาส · ทดลอง')}
+   <label>สีลูก <select data-l2d-bc style="background:#112948;color:white;border-radius:10px;padding:9px">${[['yb','เหลือง-น้ำเงิน (FIBA 3×3)'],['orange','ส้ม']].map(([v,t])=>'<option value="'+v+'" '+(ballColor()===v?'selected':'')+'>'+t+'</option>').join('')}</select></label>
+   ${flag('bones','โครงกระดูกในภาพ')}
    <label>จับคนสูงสุด <select data-l2d-people style="background:#112948;color:white;border-radius:10px;padding:9px">${[6,10,15,20].map(n=>'<option value="'+n+'" '+(people()===n?'selected':'')+'>'+n+' คน</option>').join('')}</select></label>
    <button class="btn secondary" type="button" data-l2d="askcoach">✦ ผู้ช่วย AI</button></div>
    <div class="small" style="margin-top:9px;color:#a9c3e6" data-lock></div>
@@ -662,7 +755,7 @@ window.SharkLive2D=(()=>{
   }
   function summary(){
    const active=cam.tracks.filter(approved).length;
-   return (cam.H?'ตั้งมุมแล้ว':'ต้องตั้งมุมสนาม')+' · '+(pref.heat?'เก็บ '+(pref.focus==='both'?'ทั้งสองทีม':tname(+pref.focus))+' '+active+' คน':'ปิด Heatmap')+' · ล็อกอัตโนมัติหลัง 3 ครั้ง · เว้นช่วงที่ไม่แน่ใจ'+(pref.ball?' · '+(cam.ball?'พบวัตถุสีส้ม':'ยังไม่พบลูก'):'')
+   return (cam.H?'ตั้งมุมแล้ว':'ต้องตั้งมุมสนาม')+' · '+(pref.heat?'เก็บ '+(pref.focus==='both'?'ทั้งสองทีม':tname(+pref.focus))+' '+active+' คน':'ปิด Heatmap')+' · ล็อกอัตโนมัติหลัง 3 ครั้ง · เว้นช่วงที่ไม่แน่ใจ'+(pref.ball?' · '+(cam.ball?'พบลูก':'ยังไม่พบลูก')+ballName():'')
   }
   // Offline character-trigram nearest-neighbour FAQ for Thai browsers without a language model.
   function localAnswer(s){
@@ -670,7 +763,7 @@ window.SharkLive2D=(()=>{
     [['จับคู่ไอโฟนกับไอแพด','ส่งภาพจากโทรศัพท์','ต่อกล้องมือถือ','เชื่อมต่อ iphone','hotspot','จับคู่ไม่ได้'],'บน iPad กด 🔗 มือถือ ↔ iPad แล้วสแกน QR ด้วยมือถือครั้งเดียว มือถือเป็นกล้องและคำนวณ iPad เห็นภาพ แผนที่ สถิติ และ Heatmap ชุดเดียวกัน ใช้เครือข่ายที่อุปกรณ์ติดต่อกันได้'],
     [['ทำไมผู้เล่นหาย','ล็อกผู้เล่น','คนวิ่งบังกัน','สลับเบอร์','ใส่เบอร์เสื้อ'],'รอจุดยืนยัน 3 ครั้ง แล้วแตะจุดเลือกทีมและเบอร์ เมื่อคนบังกันระบบจะเว้นบางเฟรม ถ้ากลับมาเป็นจุดใหม่ให้เลือกเบอร์เดิมอีกครั้ง'],
     [['ตั้งมุมสนาม','คาลิเบรต','แผนที่ไม่ตรง','heatmap ไม่ขึ้น','ดูแผนที่ความร้อน','ดูข้อมูลใน data'],'ตั้งมุมสนาม 4 คู่ขึ้นไป กดเริ่มวิเคราะห์ ตรวจสีทีมและตัวเลือกเฉพาะเบอร์ เปิดเก็บ Heatmap แล้วดูใน Data บนเครื่องนี้'],
-    [['ลูกบาสหาย','หาบอลไม่เจอ','จับลูกผิด','บอลอยู่ไหน'],'ระบบมองหาวงกลมสีส้ม ลองเพิ่มแสงและหลีกเลี่ยงฉากสีส้ม ตำแหน่งบนแผนที่คลาดเคลื่อนได้เมื่อบอลลอย']
+    [['ลูกบาสหาย','หาบอลไม่เจอ','จับลูกผิด','บอลอยู่ไหน'],'ระบบจับลูกจากสี เลือก “สีลูก” ให้ตรงกับลูกที่ใช้ (ส้ม หรือเหลือง-น้ำเงินของ FIBA 3×3) เพิ่มแสง และหลีกเลี่ยงของสีเดียวกับลูกในฉาก ของที่วางนิ่งเกิน 4 วินาที เช่นลูกสำรองข้างสนาม จะไม่นับจนกว่าจะขยับ ตำแหน่งบนแผนที่คลาดเคลื่อนได้เมื่อบอลลอย']
    ];
    const grams=t=>{const str=t.toLowerCase().replace(/\s/g,'');return new Set(Array.from({length:Math.max(0,str.length-2)},(_,i)=>str.slice(i,i+3)))};
    const words=grams(s);let best=.38,out='';
@@ -685,10 +778,11 @@ window.SharkLive2D=(()=>{
    const side=team?['a','เอ','1'].includes(team[1])?0:['b','บี','2'].includes(team[1])?1:null:null;
    const id=s.match(/t\s*(\d+)/),num=s.match(/(?:เบอร์|#|หมายเลข)\s*(\d+)/);
    if(/ลบ|ล้าง|รีเซ็ต|reset|ไม่ต้อง/.test(s))return 'ไม่มีการเปลี่ยนแปลง · ผู้ช่วยไม่ลบข้อมูล';
-   const faq=localAnswer(s);if(faq&&!/^(เปิด|ปิด|เก็บ|ซ่อน|แสดง)/.test(s))return faq;
+   const colorCmd=/(ใช้|เลือก|ตั้ง|เปลี่ยน|จับ)\s*(ลูก|บอล)/.test(s)&&/เหลือง|น้ำเงิน|ส้ม|fiba|3x3|3×3/.test(s);
+   const faq=localAnswer(s);if(faq&&!colorCmd&&!/^(เปิด|ปิด|เก็บ|ซ่อน|แสดง)/.test(s))return faq;
    if(/วิธี|อย่างไร|ยังไง|ทำไง|ทำไม/.test(s)){
     if(/ล็อก|ล็อค|เบอร์/.test(s))return 'เลือกจุด T บนแผนที่ แล้วแตะทีมและเบอร์จาก Data หากหายไปนาน ให้ยืนยันเบอร์บนจุดใหม่';
-    if(/บอล|บาส/.test(s))return 'เปิดลูกบาสสีส้มใน Live จับจากสีและความกลม ตำแหน่งบนพื้นเป็นค่าประมาณ โดยเฉพาะตอนลอยกลางอากาศ';
+    if(/บอล|บาส/.test(s))return 'เปิด “ตรวจจับลูกบาส” แล้วเลือกสีลูกให้ตรง ส้ม หรือเหลือง-น้ำเงิน (FIBA 3×3) ระบบจับจากสีและขนาด ตำแหน่งบนพื้นเป็นค่าประมาณ โดยเฉพาะตอนลอยกลางอากาศ';
     return 'ตั้งกล้องนิ่ง กดตั้งมุมสนาม แตะภาพกับแผนที่ให้ตรงกันอย่างน้อย 4 คู่ กดเสร็จแล้วเริ่มวิเคราะห์ ตรวจสีทีมใน Data และเลือกทีมที่จะเก็บ Heatmap';
    }
    if(/วิ่งไกล|ระยะ|เร็วสุด/.test(s)){
@@ -706,7 +800,7 @@ window.SharkLive2D=(()=>{
     return 'ล็อก '+k.id+' · '+tname(t)+' #'+n+' ตั้งแต่เฟรมถัดไป';
    }
    if(/สถานะ|กี่คน|ทีมไหน|ตอนนี้|ไหม|หรือเปล่า|\?/.test(s))return summary();
-   const on=!/ปิด|ซ่อน|หยุด|เลิก|ไม่เก็บ/.test(s);
+   const on=!/(^|[^เ])ปิด|ซ่อน|หยุด|เลิก|ไม่เก็บ/.test(s);// เปิด contains ปิด
    const changes={};
    if(/heat|ฮีต|ฮีท|เก็บทีม/.test(s)){
     if(s.includes('ทีม')&&side===null&&!/สองทีม|ทุกทีม/.test(s))return 'ระบุทีม A หรือทีม B เพื่อเลือกทีมของคุณ';
@@ -714,12 +808,15 @@ window.SharkLive2D=(()=>{
    }
    if(/เฉพาะเบอร์|ยืนยันเบอร์|ทุกเบอร์|รวมคนไม่มีเบอร์/.test(s))changes.numbered=on&&!/ทุกเบอร์|รวมคนไม่มีเบอร์/.test(s);
    if(/ลูกบาส|ลูกบอล|จับบอล/.test(s))changes.ball=on;
+   if(/ลูก|บอล/.test(s)&&/เหลือง|น้ำเงิน|fiba|3x3|3×3/.test(s)){changes.ballColor='yb';changes.ball=on;}
+   else if(/ลูก|บอล/.test(s)&&/ส้ม/.test(s)){changes.ballColor='orange';changes.ball=on;}
    if(/กระดูก/.test(s))changes.bones=on;
    if(/เส้นทาง|ทางวิ่ง/.test(s))changes.trails=on;
    if(/ชื่อผู้เล่น/.test(s))changes.labels=on;
    if(!Object.keys(changes).length)return faq;
-   if(/เปิด|แสดง|เก็บ/.test(s)&&/ปิด|ซ่อน/.test(s)&&Object.keys(changes).length>1)return 'แยกคำสั่งเปิดและปิดทีละข้อความได้เลย';
+   if(/เปิด|แสดง|เก็บ/.test(s)&&/(^|[^เ])ปิด|ซ่อน/.test(s)&&Object.keys(changes).length>1)return 'แยกคำสั่งเปิดและปิดทีละข้อความได้เลย';
    Object.assign(pref,changes);keep();nodes();
+   if('ball' in changes||'ballColor' in changes){cam.ball=null;cam.still=null;if(cam.ballO)cam.ballO.fix=[];ballUI();sendBall();}
    root.querySelector('[data-focus]').value=pref.focus;const info=root.querySelector('[data-lock]');if(info)info.textContent=summary();
    root.querySelectorAll('[data-l2d-opt]').forEach(el=>el.checked=!!pref[el.dataset.l2dOpt]);
    return 'ตั้งค่าแล้ว · '+summary();
@@ -891,7 +988,9 @@ window.SharkLive2D=(()=>{
    const t=ev.target;if(!t.closest?.('.l2d'))return;if(t.matches('[data-focus]')){pref.focus=t.value;keep();side();return}
    if(t.matches('[data-l2d-people]')){pref.people=+t.value||0;keep();if(cam.lm)loadModel(people()).then(lm=>{cam.lm=lm;},()=>{});note('AI จับคนได้สูงสุด '+people()+' คน'+(people()>12?' · ถ้ามือถือช้าให้ลดจำนวนลง':''));return;}
    if(t.matches('[data-l2d-speed]')){speed=+t.value||1;if(src==='cam'&&cam.url&&cam.vid)cam.vid.playbackRate=speed;return;}
-   if(t.matches('[data-l2d-opt]')){pref[t.dataset.l2dOpt]=t.checked;keep();nodes();return;}
+   if(t.matches('[data-l2d-bc]')){pref.ballColor=t.value==='yb'?'yb':'orange';pref.ball=true;cam.ball=null;cam.still=null;if(cam.ballO)cam.ballO.fix=[];keep();ballUI();sendBall();dirty=true;
+    note('จับลูกสี'+ballName()+(viewing()?' · ส่งไปที่มือถือแล้ว':'')+' · ของที่วางนิ่งเกิน 4 วินาทีจะไม่นับจนกว่าจะขยับ');return;}
+   if(t.matches('[data-l2d-opt]')){pref[t.dataset.l2dOpt]=t.checked;keep();nodes();if(t.dataset.l2dOpt==='ball'){ballUI();sendBall();}return;}
    if(t.matches('[data-l2d-video]')){const f=t.files?.[0];t.value='';if(f)useFile(f);return;}
    if(t.matches('[data-l2d-file]')){const f=t.files?.[0];t.value='';if(!f)return;const fr=new FileReader();
     fr.onload=()=>{let j;try{j=JSON.parse(fr.result);}catch{note('เปิดไฟล์ไม่ได้ ไฟล์นี้ไม่ใช่ JSON');return;}

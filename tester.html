@@ -58,10 +58,10 @@ textarea{flex:1;min-width:150px;height:52px;border-radius:10px;background:#050d1
 </section>
 <figure><video playsinline muted></video><canvas id="screen" hidden></canvas><canvas id="overlay"></canvas><div id="hint">เปิดกล้องหรือเลือกคลิปเพื่อเริ่มตรวจจับ</div></figure>
 <footer><output>พร้อมทดสอบ</output><b id="count">0 คน</b><b id="fps">0 FPS</b></footer>
-<section><label><input id="basket" type="checkbox" checked> ลูกบาสสีส้ม · ทดลอง</label><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
+<section><label><input id="basket" type="checkbox" checked> ลูกบาส · ทดลอง</label><select id="bcol" aria-label="สีลูกบาส"><option value="yb">ลูกเหลือง-น้ำเงิน (FIBA 3×3)</option><option value="orange">ลูกส้ม</option></select><label><input id="bones" type="checkbox" checked> โครงกระดูก</label><label><input id="boxes" type="checkbox" checked> กรอบคน</label><label><input id="image" type="checkbox" checked> ภาพจริง</label></section>
 <p>โหมดส่งภาพจะส่งภาพจริงและจุดข้อต่อไปยังเครื่องที่จับคู่ แม้ซ่อนภาพบนจอ · ไม่มีเสียง ไม่บันทึกเข้า Data · เปิดหน้านี้ค้างไว้ทั้งสองเครื่อง</p>
 </main>
-<script src="live2d.js?v=10"></script>
+<script src="live2d.js?v=11"></script>
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script>
@@ -71,7 +71,7 @@ if(location.search==='?mode=5')q('#back').href='./#5/live';
 const params=new URLSearchParams(location.search),monitor=params.get('monitor')==='1'&&window.frameElement;
 function relay(detail){if(monitor)monitor.dispatchEvent(new CustomEvent('shark-frame',{detail}))}
 const sample=document.createElement('canvas');
-let ball=null;
+let ball=null;const ballO={min:8};
 let token=0,url='',raf=0,running=false;
 let role='local',peer=null,channel=null,timer,stale,latest=null,busy=false,lastSent=-Infinity;
 // Auto pairing: the iPad keeps a room id and waits under a fixed peer id; the phone learns the room once
@@ -309,11 +309,11 @@ function draw(poses){
  const w=c.width,h=c.height;
  ctx.clearRect(0,0,w,h);
  if(q('#basket').checked){
-  const sw=384,sh=Math.max(1,Math.round(sw*h/w));
+  ballO.color=q('#bcol').value;const sw=ballO.color==='yb'?640:384,sh=Math.max(1,Math.round(sw*h/w));
   if(sample.width!==sw||sample.height!==sh){sample.width=sw;sample.height=sh}
   const sx=sample.getContext('2d',{willReadFrequently:true});
   sx.drawImage(role==='view'?screen:v,0,0,sw,sh);
-  ball=SharkLive2D.findBall(sx.getImageData(0,0,sw,sh).data,sw,sh,ball);
+  ball=SharkLive2D.findBall(sx.getImageData(0,0,sw,sh).data,sw,sh,ball,ballO);
   SharkLive2D.ring(ctx,ball,w,h);
  }
  const ok=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&(p.visibility??1)>=.45;
@@ -391,5 +391,6 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&running)st
 if(monitor){document.documentElement.classList.add('monitor');mode('view')}
 else if(pair?.role==='send'){if(pair.n)q('#limit').value=pair.n;mode('send')}
 else if(location.search==='?mode=5')q('#limit').value='10';
+if(location.search==='?mode=5')q('#bcol').value='orange';
 q('#limit').addEventListener('change',()=>{if(pair?.role==='send'){pair.n=q('#limit').value;try{localStorage.setItem(PAIR,JSON.stringify(pair))}catch{}}});
 </script></html>
