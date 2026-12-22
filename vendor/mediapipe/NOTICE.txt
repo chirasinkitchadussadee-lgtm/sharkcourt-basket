@@ -1,4 +1,4 @@
-MediaPipe Tasks Vision 1.2.3 (@mediapipe/tasks-vision) and the Pose Landmarker (lite) model.
+MediaPipe Tasks Vision 1.2.3 (@mediapipe/tasks-vision) with the Pose Landmarker (lite) and EfficientDet-Lite0 (int8) models.
 Copyright Google LLC. Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
-Files: vision_bundle.mjs, wasm/vision_wasm_internal.js, wasm/vision_wasm_internal.wasm, pose_model.mjs (Pose Landmarker lite model as base64)
+Files: vision_bundle.mjs, wasm/vision_wasm_internal.js, wasm/vision_wasm_internal.wasm, pose_model.mjs (Pose Landmarker lite model as base64), person_model.mjs (EfficientDet-Lite0 int8 as base64)
